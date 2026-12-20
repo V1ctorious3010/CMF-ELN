@@ -13,11 +13,17 @@ file nào ở đây được repo đó import, và notebook cũng không clone n
 
 **Model không bị cài lại.** Driver import `modeltask1.py` / `modeltask2.py` của tác giả y nguyên,
 dùng 4 file feature `dataset1-4.txt` và chỉ số thuốc `DB1710.txt` của họ, giữ nguyên mọi siêu
-tham số và hàm loss. Chỉ thay hai thứ:
+tham số và hàm loss. Chỉ thay ba thứ, tất cả để `ddi_kg` và nó được chấm cùng một luật:
 
 1. **Cặp DDI** — thay 5-fold tự chia của họ bằng 7 file `train / val_s{0,1,2} / test_s{0,1,2}.csv`.
 2. **Cách chọn epoch** — code của họ chọn epoch bằng tập *test*; ở đây chọn bằng `val_sX`, và vẫn
    in số theo giao thức của họ dưới tên `protocol_authors` để thấy khoảng cách.
+3. **Cold start** (`--cold_start`, mặc định `split`) — CMF-ELN bản gốc cho mọi thuốc giữ fact ở
+   mọi phase, nên thuốc "mới" vẫn có sẵn enzyme/transporter. `KGDrugEncoder` của `ddi_kg` thì che
+   theo phase. Driver cài lại đúng cơ chế đó: `split` = train + thuốc của phase đang chạy (setting
+   đang dùng), `full` = chỉ thuốc train, `none` = không che (y như bài, chỉ để tái lập bài họ).
+   Mask chỉ áp cho kênh protein `dataset1` — phía KG; Morgan/MACCS/BRICS là phía phân tử, tương
+   đương SMILES trong `ddi_kg`, nên được giữ cho mọi thuốc.
 
 Dataset 2 của bài chính là bộ DrugBank 1710 thuốc / 86 lớp mà `ddi_kg` dùng, nên dữ liệu khớp gần
 hết: 1709/1710 thuốc, chỉ bỏ `DB14520` và 67/188509 dòng.

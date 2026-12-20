@@ -22,9 +22,39 @@ What this script replaces
       in task2). That is model selection on the test set. The headline numbers here are selected
       on ``val_s{0,1,2}`` instead, per split, the way ``AdvancedPipeline`` does it for our model.
       The authors' own protocol is still reported, as ``protocol_authors``, so the gap is visible.
+    * which drugs own visible facts (``--cold_start``). CMF-ELN as published lets every drug keep
+      its own four channels in every phase, so a "new" drug still arrives with its enzymes and
+      transporters annotated. ``KGDrugEncoder`` of ddi_kg does not: under ``cold_start: full`` only
+      the drugs of ``train`` have visible KG facts, in **every** phase including training, and a
+      fact is visible only if every drug it touches is. Scoring our masked model against their
+      unmasked one is not a comparison, so this script reproduces the same masking. See
+      "Cold start" below.
 
 Drugs of our split that the authors' drug index does not list are dropped, and the script prints
 how many rows that costs; on ``drugbank_random`` it is one drug and 67 of 188509 rows.
+
+Cold start
+    ``--cold_start`` mirrors ``model.protein_kg_encoder.cold_start`` of ddi_kg:
+
+        split  (default, and the setting our runs use) train's drugs plus the drugs of the phase
+               being run. A new drug keeps its own facts, but only inside its own split, and the
+               training graph still shows train's drugs alone.
+        full   every phase, training included, shows only the facts of drugs that occur in
+               train.csv, so a drug of S1/S2 carries no KG fact at all.
+        none   no masking, i.e. CMF-ELN exactly as published: every drug keeps its facts in every
+               phase. Use it to reproduce their paper, never to fill a row next to a masked run of
+               our model.
+
+    ``--cold_start_channels`` picks which of the four channels the mask applies to; the default,
+    ``dataset1``, is the protein channel alone. That is the honest mapping: in ddi_kg the thing
+    that gets hidden is the KG (drug-protein) side, while the molecular side (SMILES / ChemBERTa,
+    or the molecular graph) stays available for every drug, new ones included. Morgan bits, MACCS
+    keys and BRICS fragments are the molecular side of CMF-ELN, so they stay too. Pass
+    ``--cold_start_channels all`` to hide the structural channels as well, which is the right
+    comparison only for our runs that put substructures *into* the KG.
+
+    Not ported: ``drop_drug_p``, the drug-dropout our KG encoder applies while training. That is a
+    design choice of our model, not a protocol, so adding it here would be improving their model.
 
     python cmfeln_run_user_split.py --repo <clone of CMF-ELN> \
         --split_dir <.../drugbank_random> --variant task1
@@ -75,6 +105,16 @@ def parse_args(argv=None):
                         "task2 = their S2 setup; they are different models)")
     p.add_argument("--data_id", default="1710", help="1710 (86 classes) or 1409 (4 classes)")
     p.add_argument("--target", default="Interaction")
+    p.add_argument("--cold_start", choices=["split", "full", "none"], default="split",
+                   help="which drugs own visible facts, mirroring ddi_kg's protein_kg_encoder "
+                        "(split = our runs' setting: train's drugs plus the phase's own; "
+                        "full = train drugs only, in every phase; none = CMF-ELN as published)")
+    p.add_argument("--cold_start_channels", default="dataset1",
+                   help="comma-separated channels the mask applies to, or 'all' "
+                        "(default dataset1 = the protein channel, the KG side)")
+    p.add_argument("--test_includes_val", action="store_true",
+                   help="mirrors ddi_kg's test_includes_val: let test phases also see val drugs' "
+                        "facts (their runs leave this off)")
     p.add_argument("--out", default="cmfeln_results.json")
     p.add_argument("--wandb_run", default="", help="run name; empty = do not log to wandb")
     p.add_argument("--wandb_project", default="DDI_NCKH_2025")
@@ -191,10 +231,102 @@ def load_splits(split_dir, target, drug_index):
                         else col).to_numpy(np.int64)
     print(f"dropped {dropped_rows} row(s) over {len(dropped_drugs)} drug(s) the authors' index "
           f"does not list: {sorted(dropped_drugs)[:10]}")
+    # ddi_kg's collect_split_drugs: the drugs of a phase are both columns of that phase's file
+    split_drugs = {name: set(np.unique(pairs[name]).tolist()) for name in SPLIT_NAMES}
     for name in SPLIT_NAMES:
+        new = len(split_drugs[name] - split_drugs["train"])
         print(f"  {name:8s} {len(labels[name]):7d} rows, "
-              f"{len(np.unique(labels[name])):3d} classes")
-    return frames, pairs, labels
+              f"{len(np.unique(labels[name])):3d} classes, "
+              f"{len(split_drugs[name]):4d} drugs ({new} not in train)")
+    return frames, pairs, labels, split_drugs
+
+
+# --------------------------------------------------------------------------------------------
+# cold start: the same masking ddi_kg's KGDrugEncoder applies, see the module docstring
+# --------------------------------------------------------------------------------------------
+
+def phase_visible(phase, cold_start, split_drugs, n_drug, test_includes_val):
+    """Bool [n_drug]: drugs whose facts ``phase`` may see. None = no masking at all.
+
+    Mirrors ``KGDrugEncoder._phase_mask``: train drugs always; under ``split`` also the drugs of
+    the phase being run; under either mode also val's drugs in test phases when asked.
+    """
+    if cold_start == "none":
+        return None
+    visible = np.zeros(n_drug, dtype=bool)
+    visible[list(split_drugs["train"])] = True
+    if phase == "train":
+        return visible
+    if cold_start == "split":
+        visible[list(split_drugs[phase])] = True
+    if test_includes_val and phase.startswith("test"):
+        for name in SPLIT_NAMES:
+            if name.startswith("val"):
+                visible[list(split_drugs[name])] = True
+    return visible
+
+
+def mask_channel(feats, edge_index, real_edge, visible):
+    """One channel restricted to ``visible`` drugs: an edge survives only if its drug is visible,
+    and a hidden drug's feature row goes back to the -1 fill the authors use for "no fact".
+
+    The tail side is ``feats.T`` inside their encoder, so blanking the row hides the fact from
+    both ends -- the rule ddi_kg states as "a fact is visible only if every drug it touches is".
+    """
+    keep = torch.from_numpy(visible[edge_index[0].numpy()])
+    blanked = feats.copy()
+    blanked[~visible] = -1.0
+    return blanked, edge_index[:, keep], real_edge[keep]
+
+
+class PhaseGraphs:
+    """Installs a phase's masked channels into the authors' encoders before a forward pass.
+
+    Their ``GCNEncoder`` keeps ``drug_features`` / ``chemical_features`` / ``edge_index`` as plain
+    attributes, so swapping them is enough; nothing in their code is edited. Variants are cached by
+    the identity of the mask, so ``cold_start=full`` builds exactly one (every phase shares the
+    train mask) and only ``split`` builds one per phase.
+    """
+
+    CHANNELS = ("dataset1", "dataset2", "dataset3", "dataset4")
+
+    def __init__(self, net, feats, edge_index, real_edge, masked_channels, device):
+        self.net, self.device = net, device
+        self.feats, self.edge_index, self.real_edge = feats, edge_index, real_edge
+        self.masked = set(masked_channels)
+        self.cache = {}
+        self.installed = None
+
+    def _variant(self, visible):
+        key = "none" if visible is None else visible.tobytes()
+        if key not in self.cache:
+            built = {}
+            for k in self.CHANNELS:
+                if visible is None or k not in self.masked:
+                    f, ei, re_ = self.feats[k], self.edge_index[k], self.real_edge[k]
+                else:
+                    f, ei, re_ = mask_channel(self.feats[k], self.edge_index[k],
+                                              self.real_edge[k], visible)
+                built[k] = (torch.tensor(f).to(self.device),
+                            torch.tensor(f.T).to(self.device),
+                            ei.to(self.device), re_.to(self.device))
+            self.cache[key] = built
+            if visible is not None:
+                kept = {k: len(built[k][3]) for k in self.masked}
+                total = {k: len(self.real_edge[k]) for k in self.masked}
+                print(f"    cold-start variant: {int(visible.sum())} visible drugs, edges kept "
+                      + ", ".join(f"{k} {kept[k]}/{total[k]}" for k in sorted(self.masked)))
+        return self.cache[key]
+
+    def install(self, visible):
+        """Returns {channel: per-edge label tensor} for the auxiliary loss of this phase."""
+        built = self._variant(visible)
+        if built is not self.installed:
+            for i, k in enumerate(self.CHANNELS):
+                enc = self.net[i].autoencoder
+                enc.drug_features, enc.chemical_features, enc.edge_index, enc.real_edge = built[k]
+            self.installed = built
+        return {k: built[k][3] for k in self.CHANNELS}
 
 
 def evaluate_split(net, pairs_np, y, event_num, device, chunk):
@@ -263,7 +395,7 @@ def main(argv=None):
         print(f"  dataset{num}: {len(kg)} drugs, {n_tail} tails, {n_rel} relations")
     feats, edge_index, real_edge, n_classes_1 = build_features(dataset, tail_len, args.n_drug)
 
-    frames, pairs, labels = load_splits(args.split_dir, args.target, drug_index)
+    frames, pairs, labels, split_drugs = load_splits(args.split_dir, args.target, drug_index)
 
     # ---- the authors' network, built exactly as their script builds it ------------------------
     # note the first two positional arguments are swapped at their call site and swapped back
@@ -284,6 +416,25 @@ def main(argv=None):
     ).to(device)
     print(f"params: {sum(p.numel() for p in net.parameters() if p.requires_grad) / 1e6:.2f}M")
 
+    # ---- cold start: mask the channels ddi_kg would mask, per phase ---------------------------
+    masked_channels = (PhaseGraphs.CHANNELS if args.cold_start_channels == "all"
+                       else tuple(c.strip() for c in args.cold_start_channels.split(",") if c.strip()))
+    unknown = set(masked_channels) - set(PhaseGraphs.CHANNELS)
+    if unknown:
+        raise ValueError(f"--cold_start_channels: unknown channel(s) {sorted(unknown)}")
+    graphs = PhaseGraphs(net, feats, edge_index, real_edge, masked_channels, device)
+    visible = {phase: phase_visible(phase, args.cold_start, split_drugs, args.n_drug,
+                                    args.test_includes_val)
+               for phase in SPLIT_NAMES}
+    print(f"cold start = {args.cold_start}, masked channels = "
+          f"{sorted(masked_channels) if args.cold_start != 'none' else 'none'}, "
+          f"test includes val = {args.test_includes_val}")
+    if args.cold_start != "none":
+        for phase in SPLIT_NAMES:
+            hidden = len(split_drugs[phase] - set(np.flatnonzero(visible[phase]).tolist()))
+            print(f"  {phase:8s} {int(visible[phase].sum()):4d} drugs visible, "
+                  f"{hidden} of this phase's own drugs have no fact")
+
     run = None
     if args.wandb_run:
         import wandb
@@ -297,7 +448,8 @@ def main(argv=None):
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
             opti, mode="max", factor=0.5, patience=5, min_lr=1e-6)
     loss_function = nn.CrossEntropyLoss()
-    edges = {k: v.to(device) for k, v in real_edge.items()}
+    # the train phase's masked graph; under cold_start=full every phase shares it
+    train_edges = graphs.install(visible["train"])
 
     train_x = torch.from_numpy(np.ascontiguousarray(pairs["train"])).long()
     train_y = torch.from_numpy(np.ascontiguousarray(labels["train"])).long()
@@ -321,15 +473,18 @@ def main(argv=None):
             # their task2.py ramps the weights with the epoch
             main_w = 30 + (epoch / args.epoches) * 20
             aux_w1 = aux_w = max(0.5 - (epoch / args.epoches) * 0.3, 0.2)
+        graphs.install(visible["train"])
         for x, y in train_iter:
             x, y = x.to(device), y.to(device)
             opti.zero_grad()
             final_embed, z4, z3, z2, z1 = net(x)
-            loss = (main_w * loss_function(final_embed, y)
-                    + aux_w1 * loss_function(z1, edges["dataset1"])
-                    + aux_w * loss_function(z2, edges["dataset2"])
-                    + aux_w * loss_function(z3, edges["dataset3"])
-                    + aux_w * loss_function(z4, edges["dataset4"]))
+            loss = main_w * loss_function(final_embed, y)
+            # a channel the cold-start mask emptied has no edge left to reconstruct; its term
+            # would be a cross-entropy over nothing, i.e. nan
+            for z, k, w in ((z1, "dataset1", aux_w1), (z2, "dataset2", aux_w),
+                            (z3, "dataset3", aux_w), (z4, "dataset4", aux_w)):
+                if len(train_edges[k]):
+                    loss = loss + w * loss_function(z, train_edges[k])
             loss.backward()
             opti.step()
             total_loss += loss.item() * len(y)
@@ -344,11 +499,13 @@ def main(argv=None):
 
         improved_any = False
         for s in SETTINGS:
+            graphs.install(visible[f"val_{s}"])
             val = evaluate_split(net, pairs[f"val_{s}"], labels[f"val_{s}"],
                                  args.event_num, device, args.eval_chunk)
             results["val"][f"val_{s}"].append(val)
             log.update({f"val_{s}/{k}": v for k, v in val.items()})
             print(f"    val_{s}  " + " ".join(f"{k}={v:.4f}" for k, v in val.items()))
+            graphs.install(visible[f"test_{s}"])
             test = evaluate_split(net, pairs[f"test_{s}"], labels[f"test_{s}"],
                                   args.event_num, device, args.eval_chunk)
             if val["macro_f1"] > best_val[s]:

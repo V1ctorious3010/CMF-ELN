@@ -52,7 +52,7 @@ tức là câu đó trong bài không khớp với chính code của họ.)
 `30·CE(nhãn) + 0.8·CE(cạnh KG1) + 0.06·CE(cạnh KG2,3,4)` của `task1` và lịch trọng số động của
 `task2`; Adam và scheduler riêng của từng script.
 
-**Mình thay, đúng hai chỗ:**
+**Mình thay, đúng ba chỗ:**
 
 1. **Cặp DDI.** Họ đọc `DB_DDI.csv` rồi tự chia 5 fold theo thuốc (`j % 5`). Mình thay bằng 7 file
    `train / val_s{0,1,2} / test_s{0,1,2}.csv` — tức là chấm trên **đúng những cặp và nhãn** mà
@@ -62,6 +62,30 @@ tức là câu đó trong bài không khớp với chính code của họ.)
    accuracy). Đó là chọn model bằng tập test. Số chính ở đây chọn theo `val_sX` từng split, giống
    `AdvancedPipeline` của mình. Số theo đúng giao thức của họ vẫn được in ra, dưới tên
    `protocol_authors`, để thấy khoảng cách.
+3. **Thuốc nào được thấy fact (`COLD_START`).** Xem mục dưới — đây là chỗ dễ bất công nhất.
+
+### Cold start: chỗ quan trọng nhất để so công bằng
+
+CMF-ELN bản gốc cho **mọi thuốc giữ fact của nó ở mọi phase**, nên một thuốc "mới" vẫn đến kèm
+enzyme và transporter đã được chú giải sẵn. `KGDrugEncoder` của mình thì không: `cold_start: split`
+chỉ cho thấy fact của thuốc train **cộng** thuốc của chính phase đang chạy, và graph lúc train chỉ
+có thuốc train. Đặt model bị che của mình cạnh model không bị che của họ thì không phải so sánh.
+
+Nên driver cài lại đúng cơ chế che đó. `COLD_START`:
+
+| | |
+|---|---|
+| `split` | **mặc định, đúng setting mình đang chạy** — train + thuốc của phase đó |
+| `full` | mọi phase chỉ thấy thuốc train; thuốc S1/S2 không có fact nào |
+| `none` | không che, tức CMF-ELN y như bài. Chỉ dùng để tái lập bài họ, **không** để điền cạnh run của mình |
+
+Mask chỉ áp cho **kênh protein** (`dataset1`). Đó là ánh xạ đúng: trong `ddi_kg` thứ bị giấu là phía
+KG (drug-protein), còn phía phân tử (SMILES/ChemBERTa, molecular graph) thì thuốc mới nào cũng có.
+Morgan / MACCS / BRICS là phía phân tử của CMF-ELN nên được giữ. Muốn che cả ba kênh đó thì đặt
+`COLD_START_CHANNELS = "all"`, và chỉ hợp lý khi so với những run mình nhét substructure **vào** KG.
+
+Không port: `drop_drug_p` (drug-dropout lúc train của KG encoder). Đó là thiết kế của model mình,
+không phải giao thức đánh giá, thêm vào đây là đi cải tiến model của họ.
 
 ### Hai lưu ý phải đọc trước khi điền bảng
 
@@ -148,6 +172,8 @@ DATA_ID = "1710"              # 1710 = 86 classes (bo cua minh) | 1409 = 4 class
 SEED    = 1                   # mac dinh cua ho
 EPOCHS  = 110                 # mac dinh cua ho
 VARIANTS = ["task1", "task2"] # chay ca hai; bo bot neu chi can mot
+COLD_START = "split"          # split = setting cua minh | full | none = y nhu bai
+COLD_START_CHANNELS = "dataset1"   # chi che kenh protein | "all" = che ca 4 kenh
 # ==================================================
 
 CMFELN = "/kaggle/working/CMF-ELN"
@@ -168,7 +194,7 @@ code(r'''
 import subprocess, sys
 
 for variant in VARIANTS:
-    tag = f"{variant}_{SPLIT}_s{SEED}"
+    tag = f"{variant}_{SPLIT}_{COLD_START}_s{SEED}"
     print("=" * 80, f"\nRUN {tag}\n", "=" * 80)
     cmd = [sys.executable, "cmfeln_run_user_split.py",
            "--repo", CMFELN,
@@ -178,6 +204,8 @@ for variant in VARIANTS:
            "--target", TARGET,
            "--seed", str(SEED),
            "--epoches", str(EPOCHS),
+           "--cold_start", COLD_START,
+           "--cold_start_channels", COLD_START_CHANNELS,
            "--out", f"/kaggle/working/cmfeln_{tag}.json"]
     if WANDB:
         cmd += ["--wandb_run", f"CMFELN_official_{tag}"]
@@ -202,11 +230,13 @@ for path in sorted(Path("/kaggle/working").glob("cmfeln_*.json")):
             m = r[key].get(f"test_{s}")
             if not m:
                 continue
-            rows.append({"variant": r["args"]["variant"], "protocol": protocol, "split": s,
+            rows.append({"variant": r["args"]["variant"],
+                         "cold_start": r["args"].get("cold_start", "?"),
+                         "protocol": protocol, "split": s,
                          "epoch": r["best_epoch"].get(s) if key == "test" else m.get("epoch"),
                          **{k: round(v, 4) for k, v in m.items() if k != "epoch"}})
 df = pd.DataFrame(rows)
-cols = ["variant", "protocol", "split", "epoch", "accuracy", "macro_f1", "kappa",
+cols = ["variant", "cold_start", "protocol", "split", "epoch", "accuracy", "macro_f1", "kappa",
         "auc_micro", "aupr_micro"]
 print(df[[c for c in cols if c in df.columns]].to_string(index=False))
 ''')
@@ -221,8 +251,9 @@ md(r"""
 - `auc_micro` / `aupr_micro` thêm vào cho khớp bảng trong bài CMF-ELN.
 - **Chạy ít nhất 2–3 seed trước khi kết luận.** Trên các ablation trước, S2 macro-F1 lệch tới
   ~4 điểm giữa các seed. Đổi `SEED` rồi save version mới.
-- Khi viết related work / bảng so sánh, ghi rõ ba điều: (1) dùng `task1` hay `task2` cho hàng nào,
-  (2) đã bỏ `DB14520` và 67 dòng, (3) số của bài gốc **không** so trực tiếp được với số ở đây vì
+- Khi viết related work / bảng so sánh, ghi rõ bốn điều: (1) dùng `task1` hay `task2` cho hàng nào,
+  (2) `COLD_START` đã dùng, và nó khớp với `cold_start` trong config run của model mình,
+  (3) đã bỏ `DB14520` và 67 dòng, (4) số của bài gốc **không** so trực tiếp được với số ở đây vì
   họ chia 5-fold theo thuốc còn mình dùng split cố định của mình.
 """)
 
