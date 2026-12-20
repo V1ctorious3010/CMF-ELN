@@ -1,8 +1,8 @@
 """Build cmf-eln-official-s0s1s2.ipynb from cmfeln_run_user_split.py.
 
-The notebook is self-contained: it carries the driver in a ``%%writefile`` cell, so running it on
-Kaggle needs no private repo and no GitHub token. Run this script after editing the driver so the
-two never drift:
+The notebook is self-contained: it carries the driver and the feature builder in ``%%writefile``
+cells, so running it on Kaggle needs no private repo and no GitHub token. Run this script after
+editing either file so the copies never drift:
 
     python build_notebook.py
 """
@@ -11,6 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DRIVER = HERE / "cmfeln_run_user_split.py"
+BUILDER = HERE / "build_cmfeln_features.py"
 OUT = HERE / "cmf-eln-official-s0s1s2.ipynb"
 
 cells = []
@@ -39,11 +40,20 @@ Dataset 2 của bài là **đúng bộ DrugBank 1710 thuốc / 86 lớp** mà m�
 | Số dòng phải bỏ | **67 / 188509** (0,04%) |
 | Thuốc có fact ở 4 kênh | protein 92,5% · Morgan 99,9% · MACCS 99,9% · motif 98,8% |
 
-Nên **không phải dựng lại feature**: 4 file `dataset1-4.txt` của họ phủ gần hết thuốc của mình.
-Bốn kênh đó đúng như bài mô tả — `dataset1` = `drug//UniProt//quan hệ` (35 loại: inhibitor,
-agonist, substrate...), `dataset2` = 1024 bit Morgan, `dataset3` = 163 MACCS key,
-`dataset4` = 462 mảnh BRICS. (Bài nói "giữ 13 trong 166 MACCS key"; dữ liệu họ ship có 163 key,
-tức là câu đó trong bài không khớp với chính code của họ.)
+Nên **trên DrugBank không phải dựng lại feature**: 4 file `dataset1-4.txt` của họ phủ gần hết thuốc
+của mình. Bốn kênh đó đúng như bài mô tả — `dataset1` = `drug//UniProt//quan hệ` (35 loại:
+inhibitor, agonist, substrate...), `dataset2` = 1024 bit Morgan, `dataset3` = 163 MACCS key,
+`dataset4` = 462 mảnh. (Bài nói "giữ 13 trong 166 MACCS key"; dữ liệu họ ship có 163 key,
+tức là câu đó trong bài không khớp với chính code của họ. Bài cũng nói `dataset4` là BRICS, mà
+không phải — xem mục "Bộ dựng feature".)
+
+### MecDDI thì ngược lại: phải dựng lại
+
+`DB1710.txt` chỉ chứa **1235 / 1577** thuốc của MecDDI. Chạy thẳng là mất **27,1% số cặp**
+(train −27,6%, test_s1 −29,3%) và **ba lớp biến mất hoàn toàn khỏi `train`** trong khi vẫn còn ở
+val/test, tức macro-F1 có 3 lớp F1 = 0 vĩnh viễn — baseline bị thiệt oan. Nên với `SPLIT` bắt đầu
+bằng `mecddi`, notebook **tự động dựng lại cả 4 kênh** cho đủ 1577 thuốc trước khi chạy. Sau khi
+dựng: mất **0 dòng**, `train` giữ đủ 100 lớp.
 
 ### Cái gì là của họ, cái gì mình thay
 
@@ -105,8 +115,9 @@ Cột S0 ở đây là mình tự chấm thêm trên `test_s0` bằng cùng mode
 
 ### Cần gì
 
-Dataset `ngotunglam/sample-data` (chứa `drugbank_random/`), Internet bật để clone repo tác giả,
-và secret `wandb_api_key` nếu muốn log lên wandb (đặt `WANDB = False` thì không cần).
+Dataset `ngotunglam/sample-data` (chứa thư mục split, và `drugbank_smiles_map.csv` nếu chạy
+MecDDI), Internet bật để clone repo tác giả và cài `torch-geometric` + `rdkit`, và secret
+`wandb_api_key` nếu muốn log lên wandb (đặt `WANDB = False` thì không cần).
 """)
 
 md(r"""
@@ -126,7 +137,7 @@ if WANDB:
 """)
 
 code(r"""
-!pip install torch-geometric --quiet
+!pip install torch-geometric rdkit --quiet
 """)
 
 md(r"""
@@ -156,6 +167,34 @@ cells.append({"cell_type": "code", "execution_count": None, "metadata": {}, "out
                          + DRIVER.read_text(encoding="utf-8")).splitlines(True)})
 
 md(r"""
+## Bộ dựng feature
+
+Chỉ cần cho **MecDDI**. `DB1710.txt` của tác giả chỉ chứa 1235 trong 1577 thuốc của MecDDI, chạy
+thẳng là mất **27% số cặp** và ba lớp biến mất khỏi `train`. Cell dưới ghi ra
+`build_cmfeln_features.py`, dựng lại cả 4 kênh cho đúng danh sách thuốc của split:
+
+- **dataset2** Morgan r=2, 1024 bit — dò ra bằng cách dựng lại từ `DB_SMI.csv` của chính họ rồi
+  đối chiếu với file họ ship: khớp **94,7% số cặp**.
+- **dataset3** MACCS key của RDKit — khớp **100%**. Chốt.
+- **dataset4** *không phải BRICS* dù bài nói vậy. Mảnh của họ là: từng vòng SSSR riêng lẻ (vòng
+  hợp nhất **không** gộp), từng liên kết ngoài vòng thành một mảnh hai nguyên tử, và từng nguyên tử
+  phân nhánh đứng một mình. Viết bằng `MolFragmentToSmiles` trên phân tử mẹ — nên mới có `cC`, `cO`
+  chữ thường ngoài vòng và `C`, `N`, `[N+]` trơ trọi trong từ điển. Khớp **97,9% số cặp**.
+- **dataset1** không dựng lại được từ SMILES (là chú giải drug–protein của DrugBank, 35 loại quan
+  hệ trên UniProt), nên lọc lại từ file của họ sang chỉ số mới. Thuốc không có trong đó nhận hàng
+  `-1` — đúng ký hiệu "không có fact" của chính họ, và đúng bằng lượng thông tin model của mình có:
+  trong 342 thuốc MecDDI mà họ thiếu, **chỉ 1** thuốc có fact protein trong `kg_protein`.
+
+Phần sai lệch còn lại là do khác phiên bản RDKit, không phải khác thuật toán. Vì cả 1577 thuốc đều
+đi qua đúng đoạn code này nên bộ dữ liệu vẫn nhất quán bên trong — **đừng trộn** file của họ với
+file dựng lại.
+""")
+
+cells.append({"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [],
+              "source": ("%%writefile build_cmfeln_features.py\n"
+                         + BUILDER.read_text(encoding="utf-8")).splitlines(True)})
+
+md(r"""
 ## Config
 
 Giữa các run chỉ đổi khối trên cùng.
@@ -164,6 +203,7 @@ Giữa các run chỉ đổi khối trên cùng.
 code(r'''
 import glob
 from pathlib import Path
+import pandas as pd
 
 # ===== The only things to change between runs =====
 SPLIT   = "drugbank_random"   # drugbank_random | drugbank_cluster | mecddi_random | mecddi_cluster
@@ -174,14 +214,41 @@ EPOCHS  = 110                 # mac dinh cua ho
 VARIANTS = ["task1", "task2"] # chay ca hai; bo bot neu chi can mot
 COLD_START = "split"          # split = setting cua minh | full | none = y nhu bai
 COLD_START_CHANNELS = "dataset1"   # chi che kenh protein | "all" = che ca 4 kenh
+REBUILD_FEATURES = None       # None = tu dong (bat cho mecddi) | True | False
+EVENT_NUM = None              # None = tu suy tu du lieu (max nhan + 1)
 # ==================================================
 
+SPLIT_NAMES = ["train", "val_s0", "val_s1", "val_s2", "test_s0", "test_s1", "test_s2"]
 CMFELN = "/kaggle/working/CMF-ELN"
 hits = sorted(glob.glob(f"/kaggle/input/**/{SPLIT}/train.csv", recursive=True))
 assert hits, f"khong thay {SPLIT}/train.csv trong /kaggle/input: them dataset ngotunglam/sample-data"
 SPLIT_DIR = str(Path(hits[0]).parent)
 print("split:", SPLIT_DIR)
 print("files:", sorted(p.name for p in Path(SPLIT_DIR).glob("*.csv")))
+
+# so lop: suy tu chinh du lieu, dung doan theo ten dataset
+if EVENT_NUM is None:
+    if TARGET == "Interaction":
+        lo = min(pd.read_csv(f"{SPLIT_DIR}/{n}.csv", usecols=["Interaction"])["Interaction"].min()
+                 for n in SPLIT_NAMES)
+        hi = max(pd.read_csv(f"{SPLIT_DIR}/{n}.csv", usecols=["Interaction"])["Interaction"].max()
+                 for n in SPLIT_NAMES)
+        assert lo >= 0, f"nhan am ({lo}) trong {SPLIT}: split nay co nhan -100, chua xu ly"
+        EVENT_NUM = int(hi) + 1
+    else:
+        EVENT_NUM = {"Pharmacodynamics": 4, "Pharmacokinetics": 5}[TARGET]
+print("event_num:", EVENT_NUM)
+
+# feature: mecddi phai dung lai, drugbank thi dung file cua tac gia
+if REBUILD_FEATURES is None:
+    REBUILD_FEATURES = SPLIT.startswith("mecddi")
+FEATURE_DIR = f"/kaggle/working/cmfeln_features/{SPLIT}"
+SMILES_MAP = ""
+if REBUILD_FEATURES:
+    smi = sorted(glob.glob("/kaggle/input/**/drugbank_smiles_map.csv", recursive=True))
+    assert smi, "khong thay drugbank_smiles_map.csv trong /kaggle/input"
+    SMILES_MAP = smi[0]
+print("rebuild features:", REBUILD_FEATURES, "|", SMILES_MAP or "dung file cua tac gia")
 ''')
 
 md(r"""
@@ -192,6 +259,16 @@ Mỗi variant ghi ra `/kaggle/working/cmfeln_<variant>_<split>_s<seed>.json`.
 
 code(r'''
 import subprocess, sys
+
+if REBUILD_FEATURES:
+    print("=" * 80, f"\nDUNG LAI FEATURE cho {SPLIT}\n", "=" * 80)
+    subprocess.run([sys.executable, "build_cmfeln_features.py",
+                    "--split_dir", SPLIT_DIR,
+                    "--smiles_map", SMILES_MAP,
+                    "--repo", CMFELN,
+                    "--data_id", DATA_ID,
+                    "--out_dir", FEATURE_DIR,
+                    "--verify"], check=True)
 
 for variant in VARIANTS:
     tag = f"{variant}_{SPLIT}_{COLD_START}_s{SEED}"
@@ -204,9 +281,12 @@ for variant in VARIANTS:
            "--target", TARGET,
            "--seed", str(SEED),
            "--epoches", str(EPOCHS),
+           "--event_num", str(EVENT_NUM),
            "--cold_start", COLD_START,
            "--cold_start_channels", COLD_START_CHANNELS,
            "--out", f"/kaggle/working/cmfeln_{tag}.json"]
+    if REBUILD_FEATURES:
+        cmd += ["--data_dir", FEATURE_DIR]
     if WANDB:
         cmd += ["--wandb_run", f"CMFELN_official_{tag}"]
     subprocess.run(cmd, check=True)

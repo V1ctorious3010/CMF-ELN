@@ -9,7 +9,7 @@ file nào ở đây được repo đó import, và notebook cũng không clone n
 |---|---|
 | Bài | *A Cross-Modal-Fused End-to-end Learning Network for Cold-Start Drug-Drug Interaction Prediction*, KDD '26, [arXiv 2607.02928](https://arxiv.org/abs/2607.02928) |
 | Code gốc | https://github.com/lhx-cmd/CMF-ELN |
-| File ở đây | `cmfeln_run_user_split.py` (driver), `cmf-eln-official-s0s1s2.ipynb` (notebook Kaggle), `build_notebook.py` |
+| File ở đây | `cmfeln_run_user_split.py` (driver), `build_cmfeln_features.py` (dựng feature cho MecDDI), `cmf-eln-official-s0s1s2.ipynb` (notebook Kaggle), `build_notebook.py` |
 
 **Model không bị cài lại.** Driver import `modeltask1.py` / `modeltask2.py` của tác giả y nguyên,
 dùng 4 file feature `dataset1-4.txt` và chỉ số thuốc `DB1710.txt` của họ, giữ nguyên mọi siêu
@@ -30,12 +30,38 @@ hết: 1709/1710 thuốc, chỉ bỏ `DB14520` và 67/188509 dòng.
 
 Đọc docstring đầu `cmfeln_run_user_split.py` để biết chính xác chỗ nào là của ai.
 
+### MecDDI: phải dựng lại feature
+
+`DB1710.txt` chỉ chứa 1235/1577 thuốc của MecDDI. Chạy thẳng là mất **27,1% số cặp** và ba lớp biến
+mất khỏi `train` trong khi vẫn còn ở val/test — macro-F1 có 3 lớp F1 = 0 vĩnh viễn. Nên
+`build_cmfeln_features.py` dựng lại cả 4 kênh cho đúng danh sách thuốc của split; notebook tự bật
+nó khi `SPLIT` bắt đầu bằng `mecddi`. Sau khi dựng: mất **0 dòng**, `train` giữ đủ 100 lớp.
+
+Công thức ba kênh phân tử được **dò ra, không đoán**: dựng lại từ `DB_SMI.csv` của chính tác giả rồi
+đối chiếu với file họ ship (`--verify` in lại phép kiểm này).
+
+| Kênh | Công thức | Khớp file của tác giả |
+|---|---|---|
+| `dataset2` | Morgan/ECFP r=2, 1024 bit; tail = chỉ số bit, 0-based | 94,7% số cặp (76,5% thuốc khớp tuyệt đối) |
+| `dataset3` | MACCS key của RDKit; tail = `MACCS<bit>` | **100%** |
+| `dataset4` | *không phải BRICS*: từng vòng SSSR riêng (không gộp vòng hợp nhất) + từng liên kết ngoài vòng thành mảnh 2 nguyên tử + từng nguyên tử phân nhánh, viết bằng `MolFragmentToSmiles` trên phân tử mẹ | 97,9% số cặp (84,8% thuốc) |
+| `dataset1` | không dựng được từ SMILES — lọc lại từ file của họ sang chỉ số mới | — |
+
+Phần lệch còn lại là khác phiên bản RDKit, không phải khác thuật toán; vì cả 1577 thuốc đều qua
+cùng một đoạn code nên bộ dữ liệu vẫn nhất quán. **Đừng trộn** file của họ với file dựng lại.
+
+Thuốc không có trong `dataset1` nhận hàng `-1`, đúng ký hiệu "không có fact" của họ — và đúng bằng
+lượng thông tin model mình có: trong 342 thuốc MecDDI họ thiếu, chỉ 1 thuốc có fact protein trong
+`kg_protein`.
+
 ### Chạy trên Kaggle
 
 Mở `cmf-eln-official-s0s1s2.ipynb`, thêm dataset `ngotunglam/sample-data`, bật Internet. Notebook
 tự chứa driver nên không cần `git_token`; `wandb_api_key` chỉ cần nếu để `WANDB = True`.
 
 ### Chạy ở máy
+
+DrugBank — dùng thẳng file của tác giả:
 
 ```
 git clone https://github.com/lhx-cmd/CMF-ELN.git
@@ -44,10 +70,23 @@ python cmfeln_run_user_split.py --repo ./CMF-ELN --split_dir E:/sample_data/drug
     --variant task1 --epoches 110
 ```
 
+MecDDI — dựng feature trước, rồi trỏ driver vào đó:
+
+```
+pip install rdkit
+python build_cmfeln_features.py --repo ./CMF-ELN --split_dir E:/sample_data/mecddi_random \
+    --smiles_map E:/sample_data/drugbank_smiles_map.csv --out_dir datasets/mecddi --verify
+python cmfeln_run_user_split.py --repo ./CMF-ELN --split_dir E:/sample_data/mecddi_random \
+    --data_dir datasets/mecddi --event_num 103 --variant task1 --epoches 110
+```
+
+`--event_num` là bắt buộc khi có `--data_dir`: số lớp đến từ split, không suy được từ `--data_id`.
+
 ### Sửa driver
 
-Notebook mang một bản sao của driver trong cell `%%writefile`. Sửa `cmfeln_run_user_split.py` rồi
-chạy `python build_notebook.py` để build lại, đừng sửa tay trong notebook.
+Notebook mang một bản sao của driver và của bộ dựng feature trong hai cell `%%writefile`. Sửa
+`cmfeln_run_user_split.py` hoặc `build_cmfeln_features.py` rồi chạy `python build_notebook.py` để
+build lại, đừng sửa tay trong notebook.
 
 ## Lưu ý khi điền bảng so sánh
 

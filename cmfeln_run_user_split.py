@@ -33,6 +33,13 @@ What this script replaces
 Drugs of our split that the authors' drug index does not list are dropped, and the script prints
 how many rows that costs; on ``drugbank_random`` it is one drug and 67 of 188509 rows.
 
+On MecDDI that loss is not negligible: their index covers only 1235 of its 1577 drugs, which costs
+27% of the pairs and empties three classes out of ``train``. Do not run MecDDI off their files.
+``build_cmfeln_features.py`` rebuilds all four channels for a split's own drug list -- the three
+molecular channels from SMILES with the authors' own recipe, the protein channel reindexed from
+their file -- and ``--data_dir`` points this script at the result. ``--event_num`` is then required,
+since the class count comes from the split (MecDDI 103, DrugBank 86).
+
 Cold start
     ``--cold_start`` mirrors ``model.protein_kg_encoder.cold_start`` of ddi_kg:
 
@@ -103,7 +110,12 @@ def parse_args(argv=None):
     p.add_argument("--variant", choices=["task1", "task2"], default="task1",
                    help="which of the authors' two scripts to follow (task1 = their S1 setup, "
                         "task2 = their S2 setup; they are different models)")
-    p.add_argument("--data_id", default="1710", help="1710 (86 classes) or 1409 (4 classes)")
+    p.add_argument("--data_id", default="1710", help="1710 (86 classes) or 1409 (4 classes); "
+                                                     "also picks which code/<id> model to import")
+    p.add_argument("--data_dir", default="",
+                   help="take the four feature files and the drug index from here instead of the "
+                        "authors' datasets/<data_id>; use it with the files build_cmfeln_features.py "
+                        "writes, e.g. for MecDDI, whose drugs their own files only 78%% cover")
     p.add_argument("--target", default="Interaction")
     p.add_argument("--cold_start", choices=["split", "full", "none"], default="split",
                    help="which drugs own visible facts, mirroring ddi_kg's protein_kg_encoder "
@@ -134,9 +146,12 @@ def parse_args(argv=None):
     args = p.parse_args(argv)
     if args.lr is None:                      # task1.py: 6e-4, task2.py: 1e-3
         args.lr = 6e-4 if args.variant == "task1" else 1e-3
-    if args.n_drug is None:
-        args.n_drug = int(args.data_id)
+    if args.n_drug is None and not args.data_dir:
+        args.n_drug = int(args.data_id)          # theirs are named after their drug count
     if args.event_num is None:
+        if args.data_dir:
+            raise SystemExit("--event_num is required with --data_dir: the class count comes from "
+                             "the split, not from --data_id (MecDDI has 103, DrugBank 86)")
         args.event_num = 86 if args.data_id == "1710" else 4
     return args
 
@@ -160,6 +175,19 @@ def set_seed(seed):
 # the authors' data code, copied from code/<data_id>/task1.py main() so the feature matrices are
 # built exactly as they build them
 # --------------------------------------------------------------------------------------------
+
+def find_drug_list(data_dir, data_id):
+    """The drug index file. Theirs is DB<data_id>.txt; ours is named after its own drug count."""
+    named = data_dir / f"DB{data_id}.txt"
+    if named.exists():
+        return named
+    hits = [p for p in sorted(data_dir.glob("DB*.txt"))]
+    if len(hits) == 1:
+        return hits[0]
+    raise FileNotFoundError(
+        f"no drug index in {data_dir}: expected {named.name}" if not hits else
+        f"several drug indexes in {data_dir}: {[p.name for p in hits]}; keep one")
+
 
 def read_dataset(drug_name_id, num, path_prefix, sep):
     kg = defaultdict(list)
@@ -365,8 +393,10 @@ def main(argv=None):
     args = parse_args(argv)
     repo = Path(args.repo)
     code_dir = repo / "code" / args.data_id
-    path_prefix = str(repo / "datasets" / args.data_id) + os.sep
-    for path in (code_dir / f"model{args.variant}.py", Path(path_prefix) / f"DB{args.data_id}.txt"):
+    data_dir = Path(args.data_dir) if args.data_dir else repo / "datasets" / args.data_id
+    path_prefix = str(data_dir) + os.sep
+    drug_list = find_drug_list(data_dir, args.data_id)
+    for path in (code_dir / f"model{args.variant}.py", drug_list):
         if not path.exists():
             raise FileNotFoundError(f"{path} missing: is --repo a clone of lhx-cmd/CMF-ELN?")
 
@@ -383,11 +413,14 @@ def main(argv=None):
     print(f"model from {model_mod.__file__}")
 
     # ---- drug index and the four feature KGs, all theirs -------------------------------------
-    with open(Path(path_prefix) / f"DB{args.data_id}.txt", encoding="utf-8") as f:
+    with open(drug_list, encoding="utf-8") as f:
         db_list = [line.strip() for line in f if line.strip()]
     drug_index = {d: i for i, d in enumerate(db_list)}
+    if args.n_drug is None:
+        args.n_drug = len(drug_index)
     assert len(drug_index) == args.n_drug, f"{len(drug_index)} drugs != --n_drug {args.n_drug}"
-    sep = "//" if args.data_id == "1710" else ","
+    # only their 1409 folder is comma-separated; ours and their 1710 use '//'
+    sep = "," if (not args.data_dir and args.data_id == "1409") else "//"
     dataset, tail_len = {}, {}
     for num in (1, 2, 3, 4):
         kg, n_tail, n_rel = read_dataset(drug_index, num, path_prefix, sep)
