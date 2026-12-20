@@ -208,14 +208,15 @@ import pandas as pd
 # ===== The only things to change between runs =====
 SPLIT   = "drugbank_random"   # drugbank_random | drugbank_cluster | mecddi_random | mecddi_cluster
 TARGET  = "Interaction"       # Interaction | Pharmacodynamics | Pharmacokinetics
-DATA_ID = "1710"              # 1710 = 86 classes (bo cua minh) | 1409 = 4 classes
+DATA_ID = "1710"              # chi chon code/<id> cua tac gia + nguon dataset1; DE NGUYEN
+                              # so lop KHONG den tu day, xem EVENT_NUM ben duoi
 SEED    = 1                   # mac dinh cua ho
 EPOCHS  = 110                 # mac dinh cua ho
 VARIANTS = ["task1", "task2"] # chay ca hai; bo bot neu chi can mot
 COLD_START = "split"          # split = setting cua minh | full | none = y nhu bai
 COLD_START_CHANNELS = "dataset1"   # chi che kenh protein | "all" = che ca 4 kenh
 REBUILD_FEATURES = None       # None = tu dong (bat cho mecddi) | True | False
-EVENT_NUM = None              # None = tu suy tu du lieu (max nhan + 1)
+EVENT_NUM = None              # None = tu suy tu du lieu (max nhan + 1): drugbank 86, mecddi 103
 # ==================================================
 
 SPLIT_NAMES = ["train", "val_s0", "val_s1", "val_s2", "test_s0", "test_s1", "test_s2"]
