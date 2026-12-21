@@ -1,4 +1,8 @@
-"""Build cmf-eln-official-s0s1s2.ipynb from cmfeln_run_user_split.py.
+"""Build the two CMF-ELN notebooks from cmfeln_run_user_split.py.
+
+Both are the same notebook; they differ only in the ``SPLIT`` the config cell starts on --
+``cmf-eln-official-s0s1s2.ipynb`` on DrugBank, ``cmf-eln-official-mecddi.ipynb`` on MecDDI,
+which also carries a short note on what running MecDDI changes.
 
 The notebook is self-contained: it carries the driver and the feature builder in ``%%writefile``
 cells, so running it on Kaggle needs no private repo and no GitHub token. Run this script after
@@ -12,7 +16,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DRIVER = HERE / "cmfeln_run_user_split.py"
 BUILDER = HERE / "build_cmfeln_features.py"
-OUT = HERE / "cmf-eln-official-s0s1s2.ipynb"
+OUT = HERE / "cmf-eln-official-s0s1s2.ipynb"            # SPLIT = drugbank_random
+OUT_MECDDI = HERE / "cmf-eln-official-mecddi.ipynb"     # cung notebook, SPLIT = mecddi_random
 
 cells = []
 md = lambda s: cells.append({"cell_type": "markdown", "metadata": {},
@@ -334,15 +339,52 @@ md(r"""
   ~4 điểm giữa các seed. Đổi `SEED` rồi save version mới.
 - Khi viết related work / bảng so sánh, ghi rõ bốn điều: (1) dùng `task1` hay `task2` cho hàng nào,
   (2) `COLD_START` đã dùng, và nó khớp với `cold_start` trong config run của model mình,
-  (3) đã bỏ `DB14520` và 67 dòng, (4) số của bài gốc **không** so trực tiếp được với số ở đây vì
+  (3) số dòng đã bỏ — notebook in ra `dropped N row(s)` ngay đầu mỗi run (DrugBank: 67 dòng của
+  `DB14520`; MecDDI dựng lại feature nên 0), (4) số của bài gốc **không** so trực tiếp được vì
   họ chia 5-fold theo thuốc còn mình dùng split cố định của mình.
 """)
 
-nb = {"cells": cells,
-      "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python",
-                                  "name": "python3"},
-                   "language_info": {"name": "python", "version": "3.11"}},
-      "nbformat": 4, "nbformat_minor": 5}
+MECDDI_BANNER = r"""
+> ### Bản này đã đặt sẵn `SPLIT = "mecddi_random"`
+>
+> **Bảng "May mắn lớn" ở trên chỉ đúng cho DrugBank.** Với MecDDI thì khác ba chỗ, và cả ba
+> đều tự động:
+>
+> | | |
+> |---|---|
+> | Feature | **dựng lại** cho đúng 1577 thuốc của MecDDI (`build_cmfeln_features.py`), vì file của tác giả chỉ phủ 1235/1577 → mất 27% số dòng |
+> | Số lớp | **103**, suy từ nhãn trong chính 7 file split |
+> | Số dòng bỏ | **0** (bản DrugBank bỏ 67 dòng của `DB14520`) |
+>
+> Kênh protein (`dataset1`) vẫn lọc từ file của tác giả: 342 thuốc mới gần như không có fact
+> protein nào ở đó. Đúng với thực tế — KG của mình cũng chỉ phủ 1180/1577 thuốc, nên model của
+> mình nhìn thấy đúng khoảng trống đó.
+>
+> Đổi sang `mecddi_cluster` thì chỉ sửa mỗi dòng `SPLIT`.
+"""
 
-OUT.write_text(json.dumps(nb, ensure_ascii=False, indent=1), encoding="utf-8")
-print(f"wrote {OUT} ({len(cells)} cells, driver {len(DRIVER.read_text(encoding='utf-8'))} chars)")
+
+def emit(out, split, banner=None):
+    cs = [dict(c, source=list(c["source"])) for c in cells]
+    if banner:
+        cs.insert(1, {"cell_type": "markdown", "metadata": {},
+                      "source": banner.strip("\n").splitlines(True)})
+    swapped = 0
+    for c in cs:
+        for i, line in enumerate(c["source"]):
+            if line.startswith("SPLIT   = "):
+                c["source"][i] = line.replace('"drugbank_random"', f'"{split}"', 1)
+                swapped += 1
+    assert swapped == 1, f"expected one SPLIT line, found {swapped}"
+    nb = {"cells": cs,
+          "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python",
+                                      "name": "python3"},
+                       "language_info": {"name": "python", "version": "3.11"}},
+          "nbformat": 4, "nbformat_minor": 5}
+    out.write_text(json.dumps(nb, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"wrote {out.name} ({len(cs)} cells, SPLIT={split})")
+
+
+emit(OUT, "drugbank_random")
+emit(OUT_MECDDI, "mecddi_random", MECDDI_BANNER)
+print(f"driver {len(DRIVER.read_text(encoding='utf-8'))} chars")

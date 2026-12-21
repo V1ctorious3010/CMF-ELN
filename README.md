@@ -9,7 +9,7 @@ file nào ở đây được repo đó import, và notebook cũng không clone n
 |---|---|
 | Bài | *A Cross-Modal-Fused End-to-end Learning Network for Cold-Start Drug-Drug Interaction Prediction*, KDD '26, [arXiv 2607.02928](https://arxiv.org/abs/2607.02928) |
 | Code gốc | https://github.com/lhx-cmd/CMF-ELN |
-| File ở đây | `cmfeln_run_user_split.py` (driver), `build_cmfeln_features.py` (dựng feature cho MecDDI), `cmf-eln-official-s0s1s2.ipynb` (notebook Kaggle), `build_notebook.py` |
+| File ở đây | `cmfeln_run_user_split.py` (driver), `build_cmfeln_features.py` (dựng feature cho MecDDI), `cmf-eln-official-s0s1s2.ipynb` + `cmf-eln-official-mecddi.ipynb` (notebook Kaggle), `build_notebook.py` |
 
 **Model không bị cài lại.** Driver import `modeltask1.py` / `modeltask2.py` của tác giả y nguyên,
 dùng 4 file feature `dataset1-4.txt` và chỉ số thuốc `DB1710.txt` của họ, giữ nguyên mọi siêu
@@ -56,8 +56,17 @@ lượng thông tin model mình có: trong 342 thuốc MecDDI họ thiếu, ch�
 
 ### Chạy trên Kaggle
 
-Mở `cmf-eln-official-s0s1s2.ipynb`, thêm dataset `ngotunglam/sample-data`, bật Internet. Notebook
-tự chứa driver nên không cần `git_token`; `wandb_api_key` chỉ cần nếu để `WANDB = True`.
+Hai notebook, cùng một nội dung, chỉ khác dòng `SPLIT` mà config bắt đầu — chọn theo bộ cần chạy:
+
+| Notebook | `SPLIT` |
+|---|---|
+| `cmf-eln-official-s0s1s2.ipynb` | `drugbank_random` |
+| `cmf-eln-official-mecddi.ipynb` | `mecddi_random` (kèm ghi chú về việc dựng lại feature) |
+
+Thêm dataset `ngotunglam/sample-data`, bật Internet, GPU T4, Run All. Notebook tự chứa driver nên
+không cần `git_token`; `wandb_api_key` chỉ cần nếu để `WANDB = True`.
+
+`build_notebook.py` sinh cả hai, nên sau khi sửa driver hay builder thì chạy nó một lần là xong.
 
 ### Chạy ở máy
 
