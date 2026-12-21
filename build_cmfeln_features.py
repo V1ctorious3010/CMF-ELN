@@ -33,6 +33,15 @@ Because every drug of the output goes through this same code, the version drift 
 make the dataset internally inconsistent; it only means the files are not byte-identical to the
 authors' for the drugs they do cover. Do not mix: rebuild all four channels or use theirs.
 
+MUDI needs two more things, both automatic. Its ids carry a ``Compound::`` prefix, which is kept in
+the index (so the driver maps the split's own strings) but stripped for every lookup into the
+authors' files and the SMILES map. And 374 of its 1295 drugs have no SMILES in the map at all, so
+for a drug with no SMILES this script falls back to the authors' own rows for channels 2-4 when
+they cover it; only what neither source knows stays empty -- 119 drugs, which the model then sees
+exactly as it sees a fully cold-start-masked drug, the -1 fill. Every pair is kept either way:
+dropping those drugs instead would cost 16% of MUDI's rows, and our own model does not drop them
+(its configs fill a missing modality with the mean rather than discarding the row).
+
     python build_cmfeln_features.py --split_dir <.../mecddi_random> \
         --smiles_map <.../drugbank_smiles_map.csv> --repo <clone of CMF-ELN> --out_dir datasets/1577
 
@@ -137,6 +146,11 @@ def split_drugs(split_dir):
     return sorted(drugs)
 
 
+def bare(drug):
+    """The id the authors' files and the SMILES map use: MUDI writes ``Compound::DB04843``."""
+    return drug.rsplit("::", 1)[-1]
+
+
 def read_authors_channel(path, sep="//"):
     rows = collections.defaultdict(list)
     with open(path, encoding="utf8") as reader:
@@ -163,23 +177,32 @@ def build(args):
     drugs = split_drugs(args.split_dir)
     smiles = read_smiles_map(args.smiles_map)
     print(f"split drugs: {len(drugs)}, of which SMILES known: "
-          f"{sum(1 for d in drugs if d in smiles)}")
+          f"{sum(1 for d in drugs if bare(d) in smiles)}")
+    if any(d != bare(d) for d in drugs):
+        print(f"  ids carry a prefix ({drugs[0]!r}): kept in the index, stripped for lookups")
 
     # ---- drug index -------------------------------------------------------------------------
     db_path = out_dir / f"DB{len(drugs)}.txt"
     db_path.write_text("\n".join(drugs) + "\n", encoding="utf-8")
     print(f"wrote {db_path} ({len(drugs)} drugs)")
 
-    # ---- channels 2, 3, 4 from SMILES ---------------------------------------------------------
+    # ---- channels 2, 3, 4: from SMILES, else the authors' own rows -----------------------------
+    # only their 1409 folder is comma-separated
+    sep = "," if args.data_id == "1409" else "//"
+    authors = {num: read_authors_channel(src / f"dataset{num}.txt", sep) for num in (2, 3, 4)}
     built = {num: [] for num in (2, 3, 4)}
-    unparseable, no_smiles = [], []
+    unparseable, fallback, empty = [], [], []
     for drug in drugs:
-        if drug not in smiles:
-            no_smiles.append(drug)
-            continue
-        mol = Chem.MolFromSmiles(smiles[drug])
+        mol = Chem.MolFromSmiles(smiles[bare(drug)]) if bare(drug) in smiles else None
         if mol is None:
-            unparseable.append(drug)
+            if bare(drug) in smiles:
+                unparseable.append(drug)
+            # no SMILES of our own: take whatever the authors already describe this drug with
+            rows = {num: authors[num].get(bare(drug), []) for num in (2, 3, 4)}
+            (fallback if any(rows.values()) else empty).append(drug)
+            for num in (2, 3, 4):
+                for tail, relation in rows[num]:
+                    built[num].append((drug, tail, relation))
             continue
         for num in (2, 3, 4):
             try:
@@ -189,16 +212,19 @@ def build(args):
                 continue
             for tail in sorted(tails):
                 built[num].append((drug, tail, "include"))
-    if no_smiles:
-        print(f"  {len(no_smiles)} drug(s) with no SMILES: {no_smiles[:8]}")
+    print(f"  channels 2-4: {len(drugs) - len(fallback) - len(empty)} drug(s) built from SMILES, "
+          f"{len(fallback)} taken from the authors' files, {len(empty)} left empty (-1 fill, "
+          f"same as a cold-start-masked drug)")
     if unparseable:
         print(f"  {len(unparseable)} drug(s) RDKit could not parse: {unparseable[:8]}")
+    if empty:
+        print(f"  empty: {empty[:8]}")
 
     # ---- channel 1 reindexed from the authors' file --------------------------------------------
-    keep = set(drugs)
+    keep = {bare(d) for d in drugs}
     authors1 = read_authors_channel(src / "dataset1.txt")
-    built[1] = [(h, t, r) for h in drugs if h in authors1 for t, r in authors1[h]]
-    covered = sum(1 for d in drugs if d in authors1)
+    built[1] = [(h, t, r) for h in drugs if bare(h) in authors1 for t, r in authors1[bare(h)]]
+    covered = sum(1 for d in drugs if bare(d) in authors1)
     print(f"  dataset1: kept {len(built[1])} fact(s) for {covered}/{len(drugs)} drugs "
           f"({len(built[1]) and len({h for h, _, _ in built[1]})} with >=1 fact); "
           f"dropped {sum(len(v) for k, v in authors1.items() if k not in keep)} fact(s) "
@@ -209,6 +235,8 @@ def build(args):
         path = out_dir / f"dataset{num}.txt"
         with open(path, "w", encoding="utf-8", newline="\n") as fh:
             for head, tail, relation in built[num]:
+                # the driver splits on '//' with maxsplit=2, so a tail may not contain it
+                assert "//" not in tail, f"dataset{num}: tail {tail!r} contains the separator"
                 fh.write(f"{head}//{tail}//{relation}\n")
         tails = len({t for _, t, _ in built[num]})
         rels = len({r for _, _, r in built[num]})

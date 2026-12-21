@@ -1,8 +1,9 @@
-"""Build the two CMF-ELN notebooks from cmfeln_run_user_split.py.
+"""Build the three CMF-ELN notebooks from cmfeln_run_user_split.py.
 
-Both are the same notebook; they differ only in the ``SPLIT`` the config cell starts on --
-``cmf-eln-official-s0s1s2.ipynb`` on DrugBank, ``cmf-eln-official-mecddi.ipynb`` on MecDDI,
-which also carries a short note on what running MecDDI changes.
+All three are the same notebook; they differ only in the dataset the config cell starts on --
+``cmf-eln-official-s0s1s2.ipynb`` on DrugBank, ``...-mecddi.ipynb`` on MecDDI, ``...-mudi.ipynb``
+on MUDI (which also sets TARGET, since MUDI has no ``Interaction`` column). The two non-DrugBank
+ones carry a note on what that dataset changes.
 
 The notebook is self-contained: it carries the driver and the feature builder in ``%%writefile``
 cells, so running it on Kaggle needs no private repo and no GitHub token. Run this script after
@@ -10,6 +11,7 @@ editing either file so the copies never drift:
 
     python build_notebook.py
 """
+import collections
 import json
 from pathlib import Path
 
@@ -18,6 +20,7 @@ DRIVER = HERE / "cmfeln_run_user_split.py"
 BUILDER = HERE / "build_cmfeln_features.py"
 OUT = HERE / "cmf-eln-official-s0s1s2.ipynb"            # SPLIT = drugbank_random
 OUT_MECDDI = HERE / "cmf-eln-official-mecddi.ipynb"     # cung notebook, SPLIT = mecddi_random
+OUT_MUDI = HERE / "cmf-eln-official-mudi.ipynb"         # cung notebook, SPLIT = mudi_random
 
 cells = []
 md = lambda s: cells.append({"cell_type": "markdown", "metadata": {},
@@ -211,8 +214,8 @@ from pathlib import Path
 import pandas as pd
 
 # ===== The only things to change between runs =====
-SPLIT   = "drugbank_random"   # drugbank_random | drugbank_cluster | mecddi_random | mecddi_cluster
-TARGET  = "Interaction"       # Interaction | Pharmacodynamics | Pharmacokinetics
+SPLIT   = "drugbank_random"   # drugbank_random | drugbank_cluster | mecddi_* | mudi_random
+TARGET  = "Interaction"       # Interaction (drugbank, mecddi) | Pharmacodynamics (mudi)
 DATA_ID = "1710"              # chi chon code/<id> cua tac gia + nguon dataset1; DE NGUYEN
                               # so lop KHONG den tu day, xem EVENT_NUM ben duoi
 SEED    = 1                   # mac dinh cua ho
@@ -232,6 +235,9 @@ SPLIT_DIR = str(Path(hits[0]).parent)
 print("split:", SPLIT_DIR)
 print("files:", sorted(p.name for p in Path(SPLIT_DIR).glob("*.csv")))
 
+COLUMNS = list(pd.read_csv(f"{SPLIT_DIR}/train.csv", nrows=1).columns)
+assert TARGET in COLUMNS, f"{SPLIT} khong co cot {TARGET!r}; cot co: {COLUMNS}"
+
 # so lop: suy tu chinh du lieu, dung doan theo ten dataset
 if EVENT_NUM is None:
     if TARGET == "Interaction":
@@ -242,12 +248,14 @@ if EVENT_NUM is None:
         assert lo >= 0, f"nhan am ({lo}) trong {SPLIT}: split nay co nhan -100, chua xu ly"
         EVENT_NUM = int(hi) + 1
     else:
+        # nhan la chuoi -> driver map bang LABEL_MAPPINGS. MUDI co 7 gia tri o Pharmacokinetics
+        # ('Unknown', 'Others' ngoai 5 cai nay) nen driver se bao loi, co y nhu vay.
         EVENT_NUM = {"Pharmacodynamics": 4, "Pharmacokinetics": 5}[TARGET]
 print("event_num:", EVENT_NUM)
 
-# feature: mecddi phai dung lai, drugbank thi dung file cua tac gia
+# feature: mecddi/mudi phai dung lai, drugbank thi dung file cua tac gia
 if REBUILD_FEATURES is None:
-    REBUILD_FEATURES = SPLIT.startswith("mecddi")
+    REBUILD_FEATURES = SPLIT.startswith(("mecddi", "mudi"))
 FEATURE_DIR = f"/kaggle/working/cmfeln_features/{SPLIT}"
 SMILES_MAP = ""
 if REBUILD_FEATURES:
@@ -364,18 +372,24 @@ MECDDI_BANNER = r"""
 """
 
 
-def emit(out, split, banner=None):
+def emit(out, split, banner=None, target=None):
+    """The same cells, with the config's SPLIT (and TARGET) line pointed at another dataset."""
     cs = [dict(c, source=list(c["source"])) for c in cells]
     if banner:
         cs.insert(1, {"cell_type": "markdown", "metadata": {},
                       "source": banner.strip("\n").splitlines(True)})
-    swapped = 0
+    wanted = {"SPLIT   = ": ('"drugbank_random"', f'"{split}"')}
+    if target:
+        wanted["TARGET  = "] = ('"Interaction"', f'"{target}"')
+    swapped = collections.Counter()
     for c in cs:
         for i, line in enumerate(c["source"]):
-            if line.startswith("SPLIT   = "):
-                c["source"][i] = line.replace('"drugbank_random"', f'"{split}"', 1)
-                swapped += 1
-    assert swapped == 1, f"expected one SPLIT line, found {swapped}"
+            for prefix, (old, new) in wanted.items():
+                if line.startswith(prefix):
+                    assert old in line, f"{prefix!r} no longer reads {old}"
+                    c["source"][i] = line.replace(old, new, 1)
+                    swapped[prefix] += 1
+    assert all(swapped[p] == 1 for p in wanted), f"expected one line each, got {dict(swapped)}"
     nb = {"cells": cs,
           "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python",
                                       "name": "python3"},
@@ -385,6 +399,35 @@ def emit(out, split, banner=None):
     print(f"wrote {out.name} ({len(cs)} cells, SPLIT={split})")
 
 
+MUDI_BANNER = r"""
+> ### Bản này đã đặt sẵn `SPLIT = "mudi_random"`, `TARGET = "Pharmacodynamics"`
+>
+> **Bảng "May mắn lớn" ở trên chỉ đúng cho DrugBank.** MUDI khác nhiều hơn MecDDI — đọc hết
+> chỗ này trước khi lấy số, nhưng không phải sửa dòng nào.
+>
+> | | |
+> |---|---|
+> | Nhãn | `Pharmacodynamics`, **4 lớp** (No Interaction / Synergism / Antagonism / New Effect) — đúng `label_mappings.pd` và `target_columns` trong config MUDI của mình |
+> | ID thuốc | MUDI ghi `Compound::DB04843`; giữ nguyên trong index, chỉ bỏ tiền tố khi tra file của tác giả và map SMILES |
+> | Feature | **dựng lại** cho cả 1295 thuốc: 921 từ SMILES, 255 lấy lại từ chính file của tác giả (thuốc không có SMILES nhưng họ có), **119 để rỗng** |
+> | Số dòng bỏ | **0** |
+>
+> **119 thuốc rỗng** là chỗ cần nói rõ khi viết bài: không có SMILES trong
+> `drugbank_smiles_map.csv` *và* cũng không nằm trong danh sách 1710 của tác giả. Chúng vẫn ở
+> trong index với feature `-1` — đúng cái giá trị "không có fact" mà chính code của họ dùng, và
+> cũng là đúng trạng thái một thuốc bị che hoàn toàn trong cold start, nên model không gãy.
+> Cách còn lại là vứt chúng đi, nhưng như thế **mất 16% số dòng** (787 832 → 665 123) và model
+> của mình thì không vứt: config MUDI để `handle_missing: mean`, tức giữ dòng và lấy vector
+> trung bình. Giữ dòng là lựa chọn gần với mình hơn.
+>
+> Kênh protein `dataset1` phủ 1093/1295 thuốc.
+>
+> `TARGET = "Pharmacokinetics"` thì **chạy không được**: cột đó ở MUDI có 7 giá trị
+> (thêm `Unknown` và `Others`), không có cách quy về 5 lớp nào là hiển nhiên. Driver sẽ dừng và
+> in ra 7 giá trị đó thay vì âm thầm bỏ dòng — muốn chạy thì tự quyết mỗi giá trị vào lớp nào.
+"""
+
 emit(OUT, "drugbank_random")
 emit(OUT_MECDDI, "mecddi_random", MECDDI_BANNER)
+emit(OUT_MUDI, "mudi_random", MUDI_BANNER, target="Pharmacodynamics")
 print(f"driver {len(DRIVER.read_text(encoding='utf-8'))} chars")

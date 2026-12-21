@@ -255,8 +255,17 @@ def load_splits(split_dir, target, drug_index):
         pairs[name] = np.stack([df["Drug1"].map(drug_index).to_numpy(np.int64),
                                 df["Drug2"].map(drug_index).to_numpy(np.int64)], 1)
         col = df[target]
-        labels[name] = (col.map(LABEL_MAPPINGS[target]) if target in LABEL_MAPPINGS
-                        else col).to_numpy(np.int64)
+        if target in LABEL_MAPPINGS:
+            mapped = col.map(LABEL_MAPPINGS[target])
+            if mapped.isna().any():
+                unknown = sorted(set(col[mapped.isna()].astype(str)))
+                raise ValueError(
+                    f"{path}: column {target!r} holds {len(unknown)} value(s) LABEL_MAPPINGS does "
+                    f"not cover: {unknown[:8]}. MUDI's Pharmacokinetics has 7 values ('Unknown', "
+                    f"'Others' on top of the 5 here) and no agreed mapping -- say which class each "
+                    f"is, or run --target Pharmacodynamics, which our own configs use.")
+            col = mapped
+        labels[name] = col.to_numpy(np.int64)
     print(f"dropped {dropped_rows} row(s) over {len(dropped_drugs)} drug(s) the authors' index "
           f"does not list: {sorted(dropped_drugs)[:10]}")
     # ddi_kg's collect_split_drugs: the drugs of a phase are both columns of that phase's file

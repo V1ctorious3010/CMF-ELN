@@ -9,7 +9,7 @@ file nào ở đây được repo đó import, và notebook cũng không clone n
 |---|---|
 | Bài | *A Cross-Modal-Fused End-to-end Learning Network for Cold-Start Drug-Drug Interaction Prediction*, KDD '26, [arXiv 2607.02928](https://arxiv.org/abs/2607.02928) |
 | Code gốc | https://github.com/lhx-cmd/CMF-ELN |
-| File ở đây | `cmfeln_run_user_split.py` (driver), `build_cmfeln_features.py` (dựng feature cho MecDDI), `cmf-eln-official-s0s1s2.ipynb` + `cmf-eln-official-mecddi.ipynb` (notebook Kaggle), `build_notebook.py` |
+| File ở đây | `cmfeln_run_user_split.py` (driver), `build_cmfeln_features.py` (dựng feature cho MecDDI/MUDI), `cmf-eln-official-{s0s1s2,mecddi,mudi}.ipynb` (notebook Kaggle), `build_notebook.py` |
 
 **Model không bị cài lại.** Driver import `modeltask1.py` / `modeltask2.py` của tác giả y nguyên,
 dùng 4 file feature `dataset1-4.txt` và chỉ số thuốc `DB1710.txt` của họ, giữ nguyên mọi siêu
@@ -54,19 +54,45 @@ Thuốc không có trong `dataset1` nhận hàng `-1`, đúng ký hiệu "không
 lượng thông tin model mình có: trong 342 thuốc MecDDI họ thiếu, chỉ 1 thuốc có fact protein trong
 `kg_protein`.
 
+### MUDI: thêm tiền tố id và 119 thuốc không có feature
+
+MUDI có 1295 thuốc, id ghi dạng `Compound::DB04843`. Builder giữ nguyên tiền tố trong index và chỉ
+bỏ nó khi tra file của tác giả / map SMILES, nên driver không phải sửa gì.
+
+Nhãn dùng cột `Pharmacodynamics`, **4 lớp**, đúng `label_mappings.pd` trong config MUDI của `ddi_kg`.
+Cột `Pharmacokinetics` **không chạy được**: ở MUDI nó có 7 giá trị (thêm `Unknown`, `Others`), không
+có cách quy về 5 lớp nào hiển nhiên; driver dừng và in ra 7 giá trị đó thay vì âm thầm bỏ dòng.
+
+Độ phủ feature, sau khi dựng lại:
+
+| Nguồn | Số thuốc |
+|---|---|
+| Dựng từ SMILES | 921 |
+| Lấy lại từ file của tác giả (không có SMILES nhưng họ có) | 255 |
+| **Để rỗng** (không SMILES, cũng không trong `DB1710.txt`) | **119** |
+
+119 thuốc rỗng nhận hàng `-1` — đúng ký hiệu "không có fact" của họ, và đúng trạng thái một thuốc bị
+che hoàn toàn trong cold start, nên model chạy bình thường. Cách còn lại là vứt chúng đi, nhưng như
+thế **mất 16% số dòng** (787 832 → 665 123) trong khi model của mình không vứt: config MUDI để
+`handle_missing: mean`, tức giữ dòng và dùng vector trung bình. Giữ dòng là lựa chọn gần mình hơn —
+**ghi rõ chỗ này khi viết bảng so sánh.** Kênh protein `dataset1` phủ 1093/1295 thuốc.
+
 ### Chạy trên Kaggle
 
-Hai notebook, cùng một nội dung, chỉ khác dòng `SPLIT` mà config bắt đầu — chọn theo bộ cần chạy:
+Ba notebook, cùng một nội dung, chỉ khác dòng `SPLIT` (và `TARGET`) mà config bắt đầu:
 
-| Notebook | `SPLIT` |
-|---|---|
-| `cmf-eln-official-s0s1s2.ipynb` | `drugbank_random` |
-| `cmf-eln-official-mecddi.ipynb` | `mecddi_random` (kèm ghi chú về việc dựng lại feature) |
+| Notebook | `SPLIT` | `TARGET` |
+|---|---|---|
+| `cmf-eln-official-s0s1s2.ipynb` | `drugbank_random` | `Interaction` |
+| `cmf-eln-official-mecddi.ipynb` | `mecddi_random` | `Interaction` |
+| `cmf-eln-official-mudi.ipynb` | `mudi_random` | `Pharmacodynamics` |
+
+Hai bản sau kèm một ô ghi chú về chỗ bộ đó khác đi.
 
 Thêm dataset `ngotunglam/sample-data`, bật Internet, GPU T4, Run All. Notebook tự chứa driver nên
 không cần `git_token`; `wandb_api_key` chỉ cần nếu để `WANDB = True`.
 
-`build_notebook.py` sinh cả hai, nên sau khi sửa driver hay builder thì chạy nó một lần là xong.
+`build_notebook.py` sinh cả ba, nên sau khi sửa driver hay builder thì chạy nó một lần là xong.
 
 ### Chạy ở máy
 
