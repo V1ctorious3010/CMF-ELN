@@ -422,6 +422,11 @@ MUDI_BANNER = r"""
 >
 > Kênh protein `dataset1` phủ 1093/1295 thuốc.
 >
+> **MUDI to gấp ~4 lần DrugBank** (410 576 dòng train, 787 832 dòng tổng). Ước theo tốc độ run
+> DrugBank trên T4 (~25 s/epoch): khoảng **1,5–2 phút/epoch**, tức ~3 giờ cho 110 epoch một
+> variant. Chạy cả `task1` lẫn `task2` là ~6 giờ. Trên DrugBank hai variant chênh nhau trong
+> mức nhiễu seed, nên để `VARIANTS = ["task1"]` rồi dành quota cho seed thứ hai thì đáng hơn.
+>
 > `TARGET = "Pharmacokinetics"` thì **chạy không được**: cột đó ở MUDI có 7 giá trị
 > (thêm `Unknown` và `Others`), không có cách quy về 5 lớp nào là hiển nhiên. Driver sẽ dừng và
 > in ra 7 giá trị đó thay vì âm thầm bỏ dòng — muốn chạy thì tự quyết mỗi giá trị vào lớp nào.
