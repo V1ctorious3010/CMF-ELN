@@ -331,7 +331,7 @@ for path in sorted(Path("/kaggle/working").glob("cmfeln_*.json")):
                          **{k: round(v, 4) for k, v in m.items() if k != "epoch"}})
 df = pd.DataFrame(rows)
 cols = ["variant", "cold_start", "protocol", "split", "epoch", "accuracy", "macro_f1", "kappa",
-        "auc_micro", "aupr_micro"]
+        "macro_precision", "macro_recall", "auc_micro", "aupr_micro"]
 print(df[[c for c in cols if c in df.columns]].to_string(index=False))
 ''')
 
@@ -343,6 +343,8 @@ md(r"""
   `AdvancedPipeline`. Hàng `authors` chỉ để tham khảo: nó chọn epoch bằng test nên luôn đẹp hơn,
   không dùng để so.
 - `auc_micro` / `aupr_micro` thêm vào cho khớp bảng trong bài CMF-ELN.
+- MUDI trong sheet dùng bốn cột `p / r / macro / micro`: `p` = `macro_precision`,
+  `r` = `macro_recall`, `macro` = `macro_f1`, còn `micro` = `2pr/(p+r)` tính từ chính hai số đầu.
 - **Chạy ít nhất 2–3 seed trước khi kết luận.** Trên các ablation trước, S2 macro-F1 lệch tới
   ~4 điểm giữa các seed. Đổi `SEED` rồi save version mới.
 - Khi viết related work / bảng so sánh, ghi rõ bốn điều: (1) dùng `task1` hay `task2` cho hàng nào,
