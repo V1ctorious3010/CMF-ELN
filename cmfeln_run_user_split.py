@@ -16,11 +16,17 @@ What this script replaces
     * the DDI pairs. The authors read ``DB_DDI.csv`` and cut it into 5 folds of drugs themselves
       (``j % 5`` over the drugs of each class). We instead read this repo's seven split files
       ``train / val_s{0,1,2} / test_s{0,1,2}.csv``, so the baseline is scored on exactly the pairs
-      and labels our own model is scored on.
+      and labels our own model is scored on. MUDI is the exception: it does not ship seven files
+      but ``MUDIv2_train.csv``, one ``MUDIv2_val.csv`` and ``test_S{0,1,2}.csv``, which is what
+      config/thesis_inference_config/mudi.yaml reads. Name those five with ``--train_csv`` and
+      friends and the run follows that layout instead; ``mudi_random`` is a split of our own and
+      is NOT what our model was scored on, so do not use it to compare.
     * epoch selection. Their ``train_gpu`` keeps the epoch with the best **test** score
       (``if test_score == max(test_list)`` in task1, the same on test accuracy plus early stopping
       in task2). That is model selection on the test set. The headline numbers here are selected
       on ``val_s{0,1,2}`` instead, per split, the way ``AdvancedPipeline`` does it for our model.
+      Under the MUDI layout there is only one val set, so one epoch is picked on it and all three
+      test files are scored at that epoch -- what ``track_metric: macro_f1`` does for our model.
       The authors' own protocol is still reported, as ``protocol_authors``, so the gap is visible.
     * which drugs own visible facts (``--cold_start``). CMF-ELN as published lets every drug keep
       its own four channels in every phase, so a "new" drug still arrives with its enzymes and
@@ -106,7 +112,14 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--repo", required=True, help="clone of github.com/lhx-cmd/CMF-ELN")
-    p.add_argument("--split_dir", required=True, help="folder with train.csv, val_s0.csv, ...")
+    p.add_argument("--split_dir", default="", help="folder with train.csv, val_s0.csv, ...")
+    # MUDI's own layout: one val file for all three settings, one file per test setting, the way
+    # config/thesis_inference_config/mudi.yaml names them. Give all five or none.
+    p.add_argument("--train_csv", default="")
+    p.add_argument("--val_csv", default="")
+    p.add_argument("--test_s0_csv", default="")
+    p.add_argument("--test_s1_csv", default="")
+    p.add_argument("--test_s2_csv", default="")
     p.add_argument("--variant", choices=["task1", "task2"], default="task1",
                    help="which of the authors' two scripts to follow (task1 = their S1 setup, "
                         "task2 = their S2 setup; they are different models)")
@@ -235,12 +248,43 @@ def build_features(dataset, tail_len, drug_n):
 # our splits
 # --------------------------------------------------------------------------------------------
 
-def load_splits(split_dir, target, drug_index):
-    split_dir = Path(split_dir)
+def split_paths(args):
+    """Which csv each phase reads, and whether the three settings share one val file.
+
+    Two layouts. The *advanced* one -- ``--split_dir`` holding train.csv, val_s0.csv, ... -- is
+    what drugbank_random and mecddi_random use, and the epoch is then picked per setting on that
+    setting's own val. MUDI ships the other one: a single MUDIv2_val.csv plus test_S0/S1/S2.csv,
+    which is what config/thesis_inference_config/mudi.yaml points at. There the epoch is picked
+    once, on that one val, and all three test files are scored at it -- the same thing our own
+    pipeline does with track_metric: macro_f1.
+    """
+    explicit = {"train": args.train_csv, "val": args.val_csv, "test_s0": args.test_s0_csv,
+                "test_s1": args.test_s1_csv, "test_s2": args.test_s2_csv}
+    if any(explicit.values()):
+        missing = [f"--{k}_csv" for k, v in explicit.items() if not v]
+        if missing:
+            raise SystemExit(f"the MUDI layout needs all five files; missing: {missing}")
+        paths = {"train": Path(explicit["train"])}
+        for s in SETTINGS:
+            paths[f"val_{s}"] = Path(explicit["val"])
+            paths[f"test_{s}"] = Path(explicit[f"test_{s}"])
+        return paths, True
+    if not args.split_dir:
+        raise SystemExit("give --split_dir, or the five --*_csv files of the MUDI layout")
+    return {name: Path(args.split_dir) / f"{name}.csv" for name in SPLIT_NAMES}, False
+
+
+def load_splits(paths, target, drug_index):
     frames, pairs, labels = {}, {}, {}
     dropped_rows, dropped_drugs = 0, set()
+    seen = {}
     for name in SPLIT_NAMES:
-        path = split_dir / f"{name}.csv"
+        path = paths[name]
+        if path in seen:        # the shared val file: read and count it once
+            src = seen[path]
+            frames[name], pairs[name], labels[name] = frames[src], pairs[src], labels[src]
+            continue
+        seen[path] = name
         if not path.exists():
             raise FileNotFoundError(f"{path} missing: this is not an 'advanced' split folder")
         df = pd.read_csv(path, low_memory=False)
@@ -462,7 +506,11 @@ def main(argv=None):
         print(f"  dataset{num}: {len(kg)} drugs, {n_tail} tails, {n_rel} relations")
     feats, edge_index, real_edge, n_classes_1 = build_features(dataset, tail_len, args.n_drug)
 
-    frames, pairs, labels, split_drugs = load_splits(args.split_dir, args.target, drug_index)
+    paths, shared_val = split_paths(args)
+    frames, pairs, labels, split_drugs = load_splits(paths, args.target, drug_index)
+    if shared_val:
+        print(f"  one val file for all three settings ({paths['val_s0'].name}): the epoch is "
+              f"picked once on it, then every test file is scored at that epoch")
 
     # ---- the authors' network, built exactly as their script builds it ------------------------
     # note the first two positional arguments are swapped at their call site and swapped back
@@ -565,10 +613,15 @@ def main(argv=None):
               f"acc {log['train/accuracy']:.4f} ({time.perf_counter() - t0:.1f}s)")
 
         improved_any = False
+        val_shared = None
         for s in SETTINGS:
-            graphs.install(visible[f"val_{s}"])
-            val = evaluate_split(net, pairs[f"val_{s}"], labels[f"val_{s}"],
-                                 args.event_num, device, args.eval_chunk)
+            if shared_val and val_shared is not None:
+                val = val_shared          # same rows and same visible drugs: same numbers
+            else:
+                graphs.install(visible[f"val_{s}"])
+                val = evaluate_split(net, pairs[f"val_{s}"], labels[f"val_{s}"],
+                                     args.event_num, device, args.eval_chunk)
+                val_shared = val
             results["val"][f"val_{s}"].append(val)
             log.update({f"val_{s}/{k}": v for k, v in val.items()})
             print(f"    val_{s}  " + " ".join(f"{k}={v:.4f}" for k, v in val.items()))

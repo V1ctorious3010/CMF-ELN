@@ -64,8 +64,10 @@ CHANNELS = (1, 2, 3, 4)
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--split_dir", required=True,
+    p.add_argument("--split_dir", default="",
                    help="folder with train.csv, val_s0.csv, ... ; its drugs become the index")
+    p.add_argument("--split_csv", action="append", default=[],
+                   help="instead of --split_dir: one csv per use, for MUDI's own five files")
     p.add_argument("--smiles_map", required=True,
                    help="csv with a DrugBank id column and a SMILES column")
     p.add_argument("--repo", required=True, help="clone of github.com/lhx-cmd/CMF-ELN")
@@ -135,10 +137,16 @@ def read_smiles_map(path):
     return out
 
 
-def split_drugs(split_dir):
+def split_drugs(split_dir, split_csv=()):
+    """Every drug named in the split, whichever of the two file layouts it uses."""
+    if split_csv:
+        paths = [Path(p) for p in split_csv]
+    elif split_dir:
+        paths = [Path(split_dir) / f"{name}.csv" for name in SPLIT_NAMES]
+    else:
+        raise SystemExit("give --split_dir, or one --split_csv per file of the MUDI layout")
     drugs = set()
-    for name in SPLIT_NAMES:
-        path = Path(split_dir) / f"{name}.csv"
+    for path in paths:
         if not path.exists():
             raise FileNotFoundError(f"{path} missing: this is not an 'advanced' split folder")
         df = pd.read_csv(path, usecols=["Drug1", "Drug2"], low_memory=False)
@@ -174,7 +182,7 @@ def build(args):
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    drugs = split_drugs(args.split_dir)
+    drugs = split_drugs(args.split_dir, args.split_csv)
     smiles = read_smiles_map(args.smiles_map)
     print(f"split drugs: {len(drugs)}, of which SMILES known: "
           f"{sum(1 for d in drugs if bare(d) in smiles)}")

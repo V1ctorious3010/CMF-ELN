@@ -21,6 +21,7 @@ BUILDER = HERE / "build_cmfeln_features.py"
 OUT = HERE / "cmf-eln-official-s0s1s2.ipynb"            # SPLIT = drugbank_random
 OUT_MECDDI = HERE / "cmf-eln-official-mecddi.ipynb"     # cung notebook, SPLIT = mecddi_random
 OUT_MUDI = HERE / "cmf-eln-official-mudi.ipynb"         # cung notebook, SPLIT = mudi_random
+OUT_MUDI_OFF = HERE / "cmf-eln-official-mudi-s0s1s2.ipynb"   # SPLIT = mudi_official (dung cai nay)
 
 cells = []
 md = lambda s: cells.append({"cell_type": "markdown", "metadata": {},
@@ -214,7 +215,7 @@ from pathlib import Path
 import pandas as pd
 
 # ===== The only things to change between runs =====
-SPLIT   = "drugbank_random"   # drugbank_random | drugbank_cluster | mecddi_* | mudi_random
+SPLIT   = "drugbank_random"   # drugbank_random | drugbank_cluster | mecddi_* | mudi_official
 TARGET  = "Interaction"       # Interaction (drugbank, mecddi) | Pharmacodynamics (mudi)
 DATA_ID = "1710"              # chi chon code/<id> cua tac gia + nguon dataset1; DE NGUYEN
                               # so lop KHONG den tu day, xem EVENT_NUM ben duoi
@@ -229,22 +230,37 @@ EVENT_NUM = None              # None = tu suy tu du lieu (max nhan + 1): drugban
 
 SPLIT_NAMES = ["train", "val_s0", "val_s1", "val_s2", "test_s0", "test_s1", "test_s2"]
 CMFELN = "/kaggle/working/CMF-ELN"
-hits = sorted(glob.glob(f"/kaggle/input/**/{SPLIT}/train.csv", recursive=True))
-assert hits, f"khong thay {SPLIT}/train.csv trong /kaggle/input: them dataset ngotunglam/sample-data"
-SPLIT_DIR = str(Path(hits[0]).parent)
-print("split:", SPLIT_DIR)
-print("files:", sorted(p.name for p in Path(SPLIT_DIR).glob("*.csv")))
+def _one(name):
+    hits = sorted(glob.glob(f"/kaggle/input/**/{name}", recursive=True))
+    assert hits, f"khong thay {name} trong /kaggle/input"
+    return hits[0]
 
-COLUMNS = list(pd.read_csv(f"{SPLIT_DIR}/train.csv", nrows=1).columns)
+if SPLIT == "mudi_official":
+    # MUDI khong co 7 file nhu cac bo khac: no co MUDIv2_train/val + test_S0/S1/S2, dung bo
+    # qaedtgyh/mudiv2-s0-s1-s2 — DUNG dung mudi_random, do la split minh tu cat, model cua minh
+    # khong cham tren do.
+    FILES = {"--train_csv": _one("MUDIv2_train.csv"), "--val_csv": _one("MUDIv2_val.csv"),
+             "--test_s0_csv": _one("test_S0.csv"), "--test_s1_csv": _one("test_S1.csv"),
+             "--test_s2_csv": _one("test_S2.csv")}
+    SPLIT_DIR, ALL_CSV = "", list(FILES.values())
+    print("split: MUDI, 5 file rieng")
+    for flag, path in FILES.items():
+        print(f"  {flag:14s} {path}")
+else:
+    FILES = {}
+    SPLIT_DIR = str(Path(_one(f"{SPLIT}/train.csv")).parent)
+    ALL_CSV = [f"{SPLIT_DIR}/{n}.csv" for n in SPLIT_NAMES]
+    print("split:", SPLIT_DIR)
+    print("files:", sorted(p.name for p in Path(SPLIT_DIR).glob("*.csv")))
+
+COLUMNS = list(pd.read_csv(ALL_CSV[0], nrows=1).columns)
 assert TARGET in COLUMNS, f"{SPLIT} khong co cot {TARGET!r}; cot co: {COLUMNS}"
 
 # so lop: suy tu chinh du lieu, dung doan theo ten dataset
 if EVENT_NUM is None:
     if TARGET == "Interaction":
-        lo = min(pd.read_csv(f"{SPLIT_DIR}/{n}.csv", usecols=["Interaction"])["Interaction"].min()
-                 for n in SPLIT_NAMES)
-        hi = max(pd.read_csv(f"{SPLIT_DIR}/{n}.csv", usecols=["Interaction"])["Interaction"].max()
-                 for n in SPLIT_NAMES)
+        lo = min(pd.read_csv(f, usecols=["Interaction"])["Interaction"].min() for f in ALL_CSV)
+        hi = max(pd.read_csv(f, usecols=["Interaction"])["Interaction"].max() for f in ALL_CSV)
         assert lo >= 0, f"nhan am ({lo}) trong {SPLIT}: split nay co nhan -100, chua xu ly"
         EVENT_NUM = int(hi) + 1
     else:
@@ -276,8 +292,9 @@ import subprocess, sys
 
 if REBUILD_FEATURES:
     print("=" * 80, f"\nDUNG LAI FEATURE cho {SPLIT}\n", "=" * 80)
-    subprocess.run([sys.executable, "build_cmfeln_features.py",
-                    "--split_dir", SPLIT_DIR,
+    where = (["--split_dir", SPLIT_DIR] if SPLIT_DIR
+             else [a for f in ALL_CSV for a in ("--split_csv", f)])
+    subprocess.run([sys.executable, "build_cmfeln_features.py", *where,
                     "--smiles_map", SMILES_MAP,
                     "--repo", CMFELN,
                     "--data_id", DATA_ID,
@@ -289,7 +306,8 @@ for variant in VARIANTS:
     print("=" * 80, f"\nRUN {tag}\n", "=" * 80)
     cmd = [sys.executable, "cmfeln_run_user_split.py",
            "--repo", CMFELN,
-           "--split_dir", SPLIT_DIR,
+           *(["--split_dir", SPLIT_DIR] if SPLIT_DIR
+             else [a for flag, f in FILES.items() for a in (flag, f)]),
            "--variant", variant,
            "--data_id", DATA_ID,
            "--target", TARGET,
@@ -426,6 +444,11 @@ def emit(out, split, banner=None, target=None):
 
 
 MUDI_BANNER = r"""
+> **Cảnh báo.** Notebook này chạy trên `mudi_random`, là split mình tự cắt lại từ MUDIv2.
+> Model của mình **không** được chấm trên đó — `config/thesis_inference_config/mudi.yaml` đọc
+> `MUDIv2_train/val` + `test_S0/S1/S2`. Số ở đây **không** điền vào bảng so sánh được; dùng
+> `cmf-eln-official-mudi-s0s1s2.ipynb`. Giữ notebook này chỉ để tham khảo split ngẫu nhiên.
+
 > ### Bản này đã đặt sẵn `SPLIT = "mudi_random"`, `TARGET = "Pharmacodynamics"`
 >
 > **Bảng "May mắn lớn" ở trên chỉ đúng cho DrugBank.** MUDI khác nhiều hơn MecDDI — đọc hết
@@ -458,7 +481,48 @@ MUDI_BANNER = r"""
 > in ra 7 giá trị đó thay vì âm thầm bỏ dòng — muốn chạy thì tự quyết mỗi giá trị vào lớp nào.
 """
 
+MUDI_OFFICIAL_BANNER = r"""
+# MUDI — dùng đúng bộ S0/S1/S2 mà model của mình được chấm
+
+**Đây là notebook MUDI để so sánh.** `cmf-eln-official-mudi.ipynb` (chạy trên `mudi_random`)
+**không** so được: `mudi_random` là split mình tự cắt lại, model của mình chưa bao giờ chạy trên đó.
+
+`config/thesis_inference_config/mudi.yaml` của repo đọc năm file này, lấy từ dataset Kaggle
+`qaedtgyh/mudiv2-s0-s1-s2`:
+
+| cờ của driver | file |
+|---|---|
+| `--train_csv` | `MUDIv2_train.csv` |
+| `--val_csv` | `MUDIv2_val.csv` |
+| `--test_s0_csv` | `test_S0.csv` |
+| `--test_s1_csv` | `test_S1.csv` |
+| `--test_s2_csv` | `test_S2.csv` |
+
+**Một val cho cả ba setting.** Khác bảy file của DrugBank/MecDDI. Nên driver chọn **một** epoch
+trên val đó rồi chấm cả ba file test tại epoch ấy — đúng như `track_metric: macro_f1` của mình.
+
+**Luật chia S0/S1/S2**: một thuốc coi là "đã thấy" nếu nó có trong `MUDIv2_train` **hoặc**
+`MUDIv2_val`. Luật này đã đối chiếu khớp tuyệt đối với thống kê Kaggle in ra cho chính file của
+họ: `test_S0` có 990 thuốc, 1293 dòng nhãn PD ngoài hai lớp lớn nhất, 348 dòng Adverse Effects
+ngoài giá trị phổ biến nhất, và `test_S2` có đúng 38 220 dòng.
+
+| phase | dòng | thuốc | thuốc chưa có trong train |
+|---|---|---|---|
+| train | 346 859 | 1091 | — |
+| val | 113 886 | 1094 | 8 |
+| test_S0 | 130 298 | 990 | 8 |
+| test_S1 | 174 886 | 1186 | 204 |
+| test_S2 | 38 220 | 196 | 196 |
+
+**Số sẽ thấp, đó là đúng.** Phân bố nhãn lệch rất nặng giữa train và test: train có 48,1%
+`No Interaction`, còn **test_S0 có tới 96,9%**. Model học trên 48/43 rồi bị chấm trên tập 97% một
+lớp nên sẽ đoán thừa lớp hiếm → recall cao, precision thấp. Mọi dòng baseline MUDI trong sheet đều
+mang chữ ký đó (MLP p 19,69 / r 80,82; EmerGNN p 10,74 / r 93,92). Nếu run này ra precision ~90
+thì tức là đã chạy nhầm sang `mudi_random`.
+"""
+
 emit(OUT, "drugbank_random")
 emit(OUT_MECDDI, "mecddi_random", MECDDI_BANNER)
 emit(OUT_MUDI, "mudi_random", MUDI_BANNER, target="Pharmacodynamics")
+emit(OUT_MUDI_OFF, "mudi_official", MUDI_OFFICIAL_BANNER, target="Pharmacodynamics")
 print(f"driver {len(DRIVER.read_text(encoding='utf-8'))} chars")

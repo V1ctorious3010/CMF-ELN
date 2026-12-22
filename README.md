@@ -9,7 +9,7 @@ file nào ở đây được repo đó import, và notebook cũng không clone n
 |---|---|
 | Bài | *A Cross-Modal-Fused End-to-end Learning Network for Cold-Start Drug-Drug Interaction Prediction*, KDD '26, [arXiv 2607.02928](https://arxiv.org/abs/2607.02928) |
 | Code gốc | https://github.com/lhx-cmd/CMF-ELN |
-| File ở đây | `cmfeln_run_user_split.py` (driver), `build_cmfeln_features.py` (dựng feature cho MecDDI/MUDI), `cmf-eln-official-{s0s1s2,mecddi,mudi}.ipynb` (notebook Kaggle), `build_notebook.py` |
+| File ở đây | `cmfeln_run_user_split.py` (driver), `build_cmfeln_features.py` (dựng feature cho MecDDI/MUDI), `cmf-eln-official-{s0s1s2,mecddi,mudi,mudi-s0s1s2}.ipynb` (notebook Kaggle), `build_notebook.py` |
 
 **Model không bị cài lại.** Driver import `modeltask1.py` / `modeltask2.py` của tác giả y nguyên,
 dùng 4 file feature `dataset1-4.txt` và chỉ số thuốc `DB1710.txt` của họ, giữ nguyên mọi siêu
@@ -54,6 +54,35 @@ Thuốc không có trong `dataset1` nhận hàng `-1`, đúng ký hiệu "không
 lượng thông tin model mình có: trong 342 thuốc MecDDI họ thiếu, chỉ 1 thuốc có fact protein trong
 `kg_protein`.
 
+### MUDI: phải dùng 5 file gốc, không dùng `mudi_random`
+
+`config/thesis_inference_config/mudi.yaml` của `ddi_kg` đọc `MUDIv2_train.csv`, một
+`MUDIv2_val.csv` và `test_S0/S1/S2.csv` (dataset Kaggle `qaedtgyh/mudiv2-s0-s1-s2`). `mudi_random`
+là split mình tự cắt lại từ cùng 804 149 dòng đó; **model của mình chưa từng chạy trên nó**, nên
+số trên `mudi_random` không đặt cạnh các dòng khác trong bảng được.
+
+Driver nhận layout này qua `--train_csv / --val_csv / --test_s{0,1,2}_csv`. Chỉ có **một** val
+cho cả ba setting, nên nó chọn một epoch trên val đó rồi chấm cả ba file test tại epoch ấy — đúng
+như `track_metric: macro_f1` của mình.
+
+Luật chia: thuốc coi là "đã thấy" nếu có trong `MUDIv2_train` **hoặc** `MUDIv2_val`. Đã đối chiếu
+khớp tuyệt đối với thống kê Kaggle in cho chính file của họ (`test_S0`: 990 thuốc, 1293 dòng PD
+ngoài hai lớp lớn nhất, 348 dòng Adverse Effects ngoài giá trị phổ biến nhất; `test_S2`: 38 220
+dòng).
+
+Hai split khác nhau một trời một vực về phân bố nhãn, nên đừng ngạc nhiên khi số rất chênh:
+
+| | No Interaction | Synergism | Antagonism | New Effect |
+|---|---|---|---|---|
+| `MUDIv2_train` | 48,1% | 43,5% | 6,5% | 1,8% |
+| `test_S0` | **96,9%** | 2,1% | 0,7% | 0,3% |
+| `mudi_random` train | 61,4% | 31,9% | 4,9% | 1,8% |
+| `mudi_random` test_s0 | 61,0% | 32,3% | 5,0% | 1,7% |
+
+Split gốc có dịch chuyển phân bố rất mạnh → model đoán thừa lớp hiếm → precision thấp, recall cao.
+Mọi dòng baseline MUDI trong sheet đều thế. `mudi_random` thì train và test cùng phân bố, bài dễ
+hơn hẳn: chạy trên đó ra precision ~94, lạc hẳn khỏi bảng.
+
 ### MUDI: thêm tiền tố id và 119 thuốc không có feature
 
 MUDI có 1295 thuốc, id ghi dạng `Compound::DB04843`. Builder giữ nguyên tiền tố trong index và chỉ
@@ -85,7 +114,8 @@ Ba notebook, cùng một nội dung, chỉ khác dòng `SPLIT` (và `TARGET`) m�
 |---|---|---|
 | `cmf-eln-official-s0s1s2.ipynb` | `drugbank_random` | `Interaction` |
 | `cmf-eln-official-mecddi.ipynb` | `mecddi_random` | `Interaction` |
-| `cmf-eln-official-mudi.ipynb` | `mudi_random` | `Pharmacodynamics` |
+| `cmf-eln-official-mudi-s0s1s2.ipynb` | `mudi_official` (5 file của MUDIv2) | `Pharmacodynamics` |
+| `cmf-eln-official-mudi.ipynb` | `mudi_random` — **không so được**, xem dưới | `Pharmacodynamics` |
 
 Hai bản sau kèm một ô ghi chú về chỗ bộ đó khác đi.
 
