@@ -366,6 +366,26 @@ class PhaseGraphs:
         return {k: built[k][3] for k in self.CHANNELS}
 
 
+def pct(x):
+    """A number the way the result sheet holds it: x100, comma for the decimal point."""
+    return f"{x * 100:.2f}".replace(".", ",")
+
+
+SHEET_COLUMNS = {
+    # dataset block in the sheet -> the keys that fill its columns, in order
+    "MUDI, bon cot p / r / macro / micro": ("macro_precision", "macro_recall",
+                                            "macro_f1", "pr_f1"),
+    "DrugBank / MecDDI, ba cot acc / macro-f1 / kappa": ("accuracy", "macro_f1", "kappa"),
+}
+
+
+def sheet_line(m):
+    """One split's numbers in both layouts, ready to copy into either block of the sheet."""
+    return ("p=" + pct(m["macro_precision"]) + " r=" + pct(m["macro_recall"])
+            + " macro=" + pct(m["macro_f1"]) + " micro=" + pct(m["pr_f1"])
+            + "  |  acc=" + pct(m["accuracy"]) + " kappa=" + pct(m["kappa"]))
+
+
 def evaluate_split(net, pairs_np, y, event_num, device, chunk):
     net.eval()
     scores = []
@@ -384,6 +404,11 @@ def evaluate_split(net, pairs_np, y, event_num, device, chunk):
                                                          zero_division=0)),
         "macro_recall": float(metrics.recall_score(y, pred, average="macro", zero_division=0)),
     }
+    # The result sheet's MUDI block calls this fourth number "micro". It is NOT sklearn's
+    # micro-F1 -- for a single-label task that equals accuracy. It is the F1 built from the
+    # two macro numbers above, which is what every row of that sheet is: 2pr/(p+r).
+    pr = out["macro_precision"] + out["macro_recall"]
+    out["pr_f1"] = float(2 * out["macro_precision"] * out["macro_recall"] / pr) if pr else 0.0
     present = np.unique(y)
     if len(present) > 1:
         onehot = np.eye(event_num)[y][:, present]
@@ -558,6 +583,7 @@ def main(argv=None):
                 results["best_epoch"][s] = epoch
                 log.update({f"test_{s}/{k}": v for k, v in test.items()})
                 print(f"    test_{s} " + " ".join(f"{k}={v:.4f}" for k, v in test.items()))
+                print(f"    SHEET {s}  " + sheet_line(test))
             # the authors' own protocol: keep the best test score itself
             if test["macro_f1"] > best_test_own[s]:
                 best_test_own[s] = test["macro_f1"]
@@ -578,6 +604,12 @@ def main(argv=None):
     print("\n=== test at each split's best val epoch (the number for the table) ===")
     for s in SETTINGS:
         print(f"test_{s} (epoch {results['best_epoch'].get(s)}): {results['test'][f'test_{s}']}")
+    print("\n=== dan thang vao sheet (val-selected) ===")
+    for block, keys in SHEET_COLUMNS.items():
+        print(block + ":")
+        for s in SETTINGS:
+            m = results["test"].get(f"test_{s}")
+            print(f"  {s.upper()}  " + ("  ".join(pct(m[k]) for k in keys) if m else "(no epoch)"))
     print("\n=== the authors' own protocol: best test epoch, optimistic, for reference only ===")
     for s in SETTINGS:
         print(f"test_{s}: {results['protocol_authors'][f'test_{s}']}")

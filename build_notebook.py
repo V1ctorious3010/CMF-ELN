@@ -324,6 +324,10 @@ for path in sorted(Path("/kaggle/working").glob("cmfeln_*.json")):
             m = r[key].get(f"test_{s}")
             if not m:
                 continue
+            m = dict(m)
+            if "pr_f1" not in m:        # JSON tu ban chay truoc khi them cot nay
+                pr = m.get("macro_precision", 0) + m.get("macro_recall", 0)
+                m["pr_f1"] = (2 * m["macro_precision"] * m["macro_recall"] / pr) if pr else 0.0
             rows.append({"variant": r["args"]["variant"],
                          "cold_start": r["args"].get("cold_start", "?"),
                          "protocol": protocol, "split": s,
@@ -331,8 +335,24 @@ for path in sorted(Path("/kaggle/working").glob("cmfeln_*.json")):
                          **{k: round(v, 4) for k, v in m.items() if k != "epoch"}})
 df = pd.DataFrame(rows)
 cols = ["variant", "cold_start", "protocol", "split", "epoch", "accuracy", "macro_f1", "kappa",
-        "macro_precision", "macro_recall", "auc_micro", "aupr_micro"]
+        "macro_precision", "macro_recall", "pr_f1", "auc_micro", "aupr_micro"]
 print(df[[c for c in cols if c in df.columns]].to_string(index=False))
+
+# dung luon de dan vao sheet: x100, dau phay thap phan
+BLOCKS = {"MUDI, bon cot p / r / macro / micro": ("macro_precision", "macro_recall",
+                                                 "macro_f1", "pr_f1"),
+          "DrugBank / MecDDI, ba cot acc / macro-f1 / kappa": ("accuracy", "macro_f1", "kappa")}
+sel = df[df["protocol"].str.startswith("val-selected")]
+for variant in sel["variant"].unique():
+    sub = sel[sel["variant"] == variant].set_index("split")
+    print(f"\n=== dan thang vao sheet, {variant} ===")
+    for block, keys in BLOCKS.items():
+        print(block + ":")
+        for s in ("s0", "s1", "s2"):
+            if s in sub.index:
+                row = sub.loc[s]
+                vals = "  ".join(f"{row[k] * 100:.2f}".replace(".", ",") for k in keys)
+                print(f"  {s.upper()}  {vals}")
 ''')
 
 md(r"""
@@ -344,7 +364,11 @@ md(r"""
   không dùng để so.
 - `auc_micro` / `aupr_micro` thêm vào cho khớp bảng trong bài CMF-ELN.
 - MUDI trong sheet dùng bốn cột `p / r / macro / micro`: `p` = `macro_precision`,
-  `r` = `macro_recall`, `macro` = `macro_f1`, còn `micro` = `2pr/(p+r)` tính từ chính hai số đầu.
+  `r` = `macro_recall`, `macro` = `macro_f1`, còn `micro` = `2pr/(p+r)` tính từ chính hai số đầu
+  (driver gọi nó là `pr_f1`; **không** phải micro-F1 của sklearn, cái đó bằng đúng accuracy).
+- Không phải đợi train xong: mỗi lần một split cải thiện trên val, driver in ngay một dòng
+  `SHEET s0  p=... r=... macro=... micro=...  |  acc=... kappa=...` với dấu phẩy thập phân,
+  copy thẳng vào sheet được. Cuối run có thêm một khối `dan thang vao sheet` gom cả ba split.
 - **Chạy ít nhất 2–3 seed trước khi kết luận.** Trên các ablation trước, S2 macro-F1 lệch tới
   ~4 điểm giữa các seed. Đổi `SEED` rồi save version mới.
 - Khi viết related work / bảng so sánh, ghi rõ bốn điều: (1) dùng `task1` hay `task2` cho hàng nào,

@@ -131,3 +131,10 @@ build lại, đừng sửa tay trong notebook.
 - Code của họ **không có S0**. Cột S0 là tự chấm thêm, không phải setting của bài.
 - Số in trong bài gốc không so trực tiếp được với số ở đây: họ 5-fold theo thuốc, mình split cố định.
 - Chạy ít nhất 2–3 seed; S2 là split nhiễu nhất.
+- Hai khối cột trong sheet không cùng chỉ số. **DrugBank** và **MecDDI** dùng
+  `acc / macro-f1 / kappa`; **MUDI** dùng `p / r / macro / micro`, trong đó `p` = macro precision,
+  `r` = macro recall, `macro` = macro-F1, còn `micro` = `2pr/(p+r)` — F1 ghép từ hai số macro đầu,
+  **không** phải micro-F1 (với bài single-label, micro-F1 bằng đúng accuracy). Công thức này khớp
+  7/8 dòng baseline có sẵn; riêng dòng EmerGNN lệch, nhiều khả năng chép nhầm.
+- Driver in sẵn cả hai khối: mỗi lần một split cải thiện trên val có dòng `SHEET s0  p=... r=...`,
+  và cuối run có khối `dan thang vao sheet` gom ba split. Số đã nhân 100 và dùng dấu phẩy.
