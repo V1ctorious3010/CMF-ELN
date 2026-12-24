@@ -551,7 +551,9 @@ emit(OUT, "drugbank_random")
 emit(OUT_MECDDI, "mecddi_random", MECDDI_BANNER)
 emit(OUT_MUDI, "mudi_random", MUDI_BANNER, target="Pharmacodynamics")
 emit(OUT_MUDI_OFF, "mudi_official", MUDI_OFFICIAL_BANNER, target="Pharmacodynamics",
-     swaps={"METRIC    = ": ('"sklearn"', '"mudi_pd"')})
+     swaps={"METRIC    = ": ('"sklearn"', '"mudi_pd"'),
+            # run nay ton 5h; de no ghi luon ckpt + du doan thi lan sau khoi train lai
+            "DUMP_DIR  = ": ('""', '"/kaggle/working/preds"')})
 print(f"driver {len(DRIVER.read_text(encoding='utf-8'))} chars")
 
 
