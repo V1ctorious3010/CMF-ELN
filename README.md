@@ -246,14 +246,18 @@ build lại, đừng sửa tay trong notebook.
 
 - `task1` và `task2` là **hai model khác nhau**, không phải hai setting: khác hidden dim, dropout,
   lr, scheduler, và `modeltask1.py` quên áp `edge_classifier` (loss phụ của nó là lỗi code, bản
-  `task2` đã sửa). Bài dùng `task1` cho S1 và `task2` cho S2.
+  `task2` đã sửa). Trong `task1.py`, test là cặp có **đúng một** thuốc ngoài train (= S1); trong
+  `task2.py`, test là cặp có **cả hai** thuốc ngoài train (= S2). Nên lấy S1 từ `task1`, S2 từ
+  `task2`.
 - Code của họ **không có S0**. Cột S0 là tự chấm thêm, không phải setting của bài.
 - Số in trong bài gốc không so trực tiếp được với số ở đây: họ 5-fold theo thuốc, mình split cố định.
 - Chạy ít nhất 2–3 seed; S2 là split nhiễu nhất.
 - Hai khối cột trong sheet không cùng chỉ số. **DrugBank** và **MecDDI** dùng
-  `acc / macro-f1 / kappa`; **MUDI** dùng `p / r / macro / micro`, trong đó `p` = macro precision,
-  `r` = macro recall, `macro` = macro-F1, còn `micro` = `2pr/(p+r)` — F1 ghép từ hai số macro đầu,
-  **không** phải micro-F1 (với bài single-label, micro-F1 bằng đúng accuracy). Công thức này khớp
-  7/8 dòng baseline có sẵn; riêng dòng EmerGNN lệch, nhiều khả năng chép nhầm.
+  `acc / macro-f1 / kappa` (chấm y như sklearn, xem `drugbank_metric.py`); **MUDI** dùng
+  `p / r / macro / micro` của `mudi_metric.py`, trong đó `p` và `r` là **micro**-precision /
+  **micro**-recall gộp trên 3 lớp tương tác (`No Interaction` bị bỏ), `macro` là macro-F1 của 3 lớp
+  đó, `micro` là micro-F1 của chúng. Vì cùng một bộ TP/FP/FN nên `micro` = `2pr/(p+r)` theo đúng
+  định nghĩa; khớp 7/8 dòng baseline có sẵn, riêng dòng EmerGNN lệch 5,4 điểm, nhiều khả năng chép
+  nhầm. Dùng `--metric mudi_pd` để ra đúng bộ số này.
 - Driver in sẵn cả hai khối: mỗi lần một split cải thiện trên val có dòng `SHEET s0  p=... r=...`,
   và cuối run có khối `dan thang vao sheet` gom ba split. Số đã nhân 100 và dùng dấu phẩy.
