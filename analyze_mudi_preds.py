@@ -9,11 +9,20 @@ Khong can GPU, khong can model, khong can file split goc: tat ca nam trong npz.
 """
 import argparse
 import json
+import os
+import sys
 from collections import Counter
 from pathlib import Path
 
 import numpy as np
 from sklearn import metrics
+
+# chay bang 'python -I' thi thu muc cua script khong tu vao sys.path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:                       # cach tinh metric cua ddi_kg, chep nguyen van
+    import mudi_pd_metric
+except ImportError:
+    mudi_pd_metric = None
 
 # ten lop cua Pharmacodynamics, dung thu tu ma driver map (LABEL_MAPPINGS)
 PD_NAMES = ["No Interaction", "Synergism", "Antagonism", "New Effect"]
@@ -107,10 +116,40 @@ def per_drug(d1, d2, y, pred, drug_names, top=8):
               f"= {n * err / max(tot, 1) * 100:>4.1f}% tong so loi")
 
 
+def mudi_report(d1, d2, y, pred, z):
+    """Con so ma bang so sanh dung: cham theo cap hai chieu, bo lop 'No Interaction'."""
+    ok, why = mudi_pd_metric.is_paired_layout(d1, d2)
+    if not ok:
+        print(f"    KHONG cham duoc: {why}")
+        print("    (cach cua ho cat doi file roi ghep dong i voi dong i+n/2)")
+        return
+    out = z["logit"] if "logit" in z.files else z["prob"].astype("float32")
+    if "logit" not in z.files:
+        print("    luu y: npz khong co logit, option 3 dung xac suat nen co the lech chut;"
+              " option 1 va 2 khong dung outputs nen van dung tuyet doi")
+    res = mudi_pd_metric.pd_scores_fast(y, pred, out, options=(1, 2, 3))
+    print(f"    {'':<10}{'p (micro)':>11}{'r (micro)':>11}{'macro':>9}{'micro':>9}"
+          f"{'F1 No Interaction':>20}")
+    for opt in (1, 2, 3):
+        r = res[opt]
+        star = "  <- cot trong sheet" if opt == 1 else ""
+        print(f"    option {opt}{'':<3}{r['micro_precision'] * 100:>11.2f}"
+              f"{r['micro_recall'] * 100:>11.2f}{r['macro'] * 100:>9.2f}"
+              f"{r['micro'] * 100:>9.2f}{r['f1_no_interaction'] * 100:>20.2f}{star}")
+    r = res[1]
+    print("    option 1, tung lop (No Interaction chi de tham khao, khong vao macro/micro):")
+    for name in mudi_pd_metric.PD_LABEL_MAPPING:
+        c = r[name]
+        print(f"      {name:<16} TP {c['TP']:>7}  FP {c['FP']:>7}  FN {c['FN']:>7}"
+              f"   P {c['precision'] * 100:>6.2f}  R {c['recall'] * 100:>6.2f}"
+              f"  F1 {c['f1'] * 100:>6.2f}")
+
+
 def analyse(path, drug_names):
     z = np.load(path)
     d1, d2, y, prob = z["drug1"], z["drug2"], z["y"].astype(np.int64), z["prob"].astype(np.float32)
-    pred = prob.argmax(1)
+    # argmax tren logit khi co: driver cham tren float32, con prob trong npz co the da lam tron
+    pred = z["logit"].argmax(1) if "logit" in z.files else prob.argmax(1)
     labels = list(range(prob.shape[1]))
     names = names_for(len(labels))
     pairs = {(min(a, b), max(a, b)) for a, b in zip(d1, d2)}
@@ -150,6 +189,10 @@ def analyse(path, drug_names):
     print("    phan phoi mo hinh doan ra: "
           + "  ".join(f"{names[c]} {pc.get(c, 0) / len(pred) * 100:.1f}%" for c in labels))
     print(f"    xac suat lon nhat trung binh: {prob.max(1).mean() * 100:.1f}%")
+
+    if mudi_pd_metric is not None and len(labels) == 4:
+        print("\n  -- cham lai dung cach ddi_kg cham (mudi_metric.py) --")
+        mudi_report(d1, d2, y, pred, z)
 
     print("\n  -- hai chieu cua cung mot cap --")
     direction_check(d1, d2, y, pred)

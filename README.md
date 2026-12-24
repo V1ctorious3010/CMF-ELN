@@ -9,7 +9,7 @@ file nào ở đây được repo đó import, và notebook cũng không clone n
 |---|---|
 | Bài | *A Cross-Modal-Fused End-to-end Learning Network for Cold-Start Drug-Drug Interaction Prediction*, KDD '26, [arXiv 2607.02928](https://arxiv.org/abs/2607.02928) |
 | Code gốc | https://github.com/lhx-cmd/CMF-ELN |
-| File ở đây | `cmfeln_run_user_split.py` (driver), `build_cmfeln_features.py` (dựng feature cho MecDDI/MUDI), `cmf-eln-official-{s0s1s2,mecddi,mudi,mudi-s0s1s2}.ipynb` + `cmf-eln-mudi-infer.ipynb` (notebook Kaggle), `analyze_mudi_preds.py` (mổ dự đoán), `build_notebook.py` |
+| File ở đây | `cmfeln_run_user_split.py` (driver), `build_cmfeln_features.py` (dựng feature cho MecDDI/MUDI), `cmf-eln-official-{s0s1s2,mecddi,mudi,mudi-s0s1s2}.ipynb` + `cmf-eln-mudi-infer.ipynb` (notebook Kaggle), `mudi_pd_metric.py` (metric của `ddi_kg`, chép nguyên văn), `analyze_mudi_preds.py` (mổ dự đoán), `build_notebook.py` |
 
 **Model không bị cài lại.** Driver import `modeltask1.py` / `modeltask2.py` của tác giả y nguyên,
 dùng 4 file feature `dataset1-4.txt` và chỉ số thuốc `DB1710.txt` của họ, giữ nguyên mọi siêu
@@ -83,6 +83,41 @@ Split gốc có dịch chuyển phân bố rất mạnh → model đoán thừa 
 Mọi dòng baseline MUDI trong sheet đều thế. `mudi_random` thì train và test cùng phân bố, bài dễ
 hơn hẳn: chạy trên đó ra precision ~94, lạc hẳn khỏi bảng.
 
+### MUDI: `ddi_kg` chấm khác sklearn, phải dùng `--metric mudi_pd`
+
+`src/ddi_kg/metric/mudi_metric.py` (nhánh `exp/ablation-hypergraph`) **không** tính macro-F1 kiểu
+sklearn. `mudi_pd_metric.py` ở đây là bản chép nguyên văn của nó — đã đối chiếu với code gốc trên
+dữ liệu ngẫu nhiên, 0 sai lệch ở cả 3 option, cả TP/FP/FN từng lớp — và `--metric mudi_pd` bật nó.
+
+| | `--metric sklearn` (mặc định cũ) | `--metric mudi_pd` = cách `ddi_kg` chấm |
+|---|---|---|
+| lớp vào macro | cả **4** | **3**: `No Interaction` bị bỏ khỏi mọi số tổng hợp |
+| đơn vị chấm | từng dòng, độc lập | từng **cặp hai chiều**: cắt đôi file, ghép dòng *i* với dòng *i+n/2* |
+| cột `p`, `r` | macro-precision / macro-recall | **micro**: gộp TP/FP/FN của 3 lớp rồi mới chia |
+| cột `micro` | `2pr/(p+r)` từ hai số macro | micro-F1 thật của 3 lớp — *bằng* `2pr/(p+r)` theo đúng định nghĩa |
+| chọn epoch | macro-F1 4 lớp | `macro` của **option 1**, đúng như `get_metric_value` + `track_metric` |
+| `New Effect` | không có luật riêng | option 1: hai chiều cùng nhãn `New Effect` thì **đúng một chiều là tính TP** |
+| số bản | một | **ba option**, `mudi.yaml` bật cả `[1, 2, 3]` |
+
+Hệ quả: số chấm bằng sklearn **không đặt cạnh các dòng baseline khác trong sheet được**. Đó cũng
+là lý do cột `micro` của mọi dòng MUDI trong sheet đúng bằng `2pr/(p+r)` của hai cột trước — vì
+`p` và `r` là micro-P / micro-R gộp từ cùng một bộ TP/FP/FN.
+
+**Điều kiện ngầm:** cách chấm này cắt đôi file rồi tin rằng nửa sau là đúng những cặp đó, đảo
+chiều, cùng thứ tự. Code của họ không kiểm. Đã kiểm thủ công: `MUDIv2_val`, `test_S0/S1/S2` đều
+đúng 100%; `MUDIv2_train` thì không (số dòng lẻ) nhưng train không đi qua metric. Driver ở đây
+kiểm trước khi chấm và dừng hẳn nếu sai thứ tự.
+
+**Hai chỗ trong code của họ trông như lỗi, vẫn chép nguyên:**
+
+- `_calculate_exact_match_5` (option 3) so `val_preds != inverse_val_labels` — tức so **dự đoán**
+  chiều thuận với **nhãn** chiều nghịch; nhiều khả năng định viết `inverse_val_preds`.
+- `_calculate_exact_match_3` (option 1) cộng FN/FP cho từng chiều sai trước, rồi luật `New Effect`
+  vẫn có thể cộng thêm TP cho chính cặp đó — một mẫu vừa tính TP vừa tính FN.
+
+Ba option cho số lệch nhau đáng kể (trên một lần chạy thử 2 epoch: option 1 macro 22,4 / option 2
+22,4 / option 3 34,3), nên driver in cả ba; **phải biết sheet lấy option nào** rồi mới chép.
+
 ### MUDI: đọc macro-F1 trên ba file test phải kèm mức sàn
 
 Ba file test lệch nhãn rất khác nhau, nên cùng một con số macro-F1 ở S0 và ở S2 **không** cùng ý
@@ -149,6 +184,8 @@ Ba notebook, cùng một nội dung, chỉ khác dòng `SPLIT` (và `TARGET`) m�
 | `cmf-eln-official-mudi-s0s1s2.ipynb` | `mudi_official` (5 file của MUDIv2) | `Pharmacodynamics` |
 | `cmf-eln-official-mudi.ipynb` | `mudi_random` — **không so được**, xem dưới | `Pharmacodynamics` |
 | `cmf-eln-mudi-infer.ipynb` | `mudi_official`, chỉ `task1`, có `DUMP_DIR` | `Pharmacodynamics` |
+
+Hai notebook `mudi_official` đặt `METRIC = "mudi_pd"`; các bộ khác giữ `sklearn`.
 
 Ba bản sau kèm một ô ghi chú về chỗ bộ đó khác đi. Bản `-infer` không để lấy số điền bảng mà để
 mổ xem số đến từ đâu: nó dump dự đoán rồi chạy `analyze_mudi_preds.py`.

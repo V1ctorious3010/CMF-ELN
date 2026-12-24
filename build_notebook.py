@@ -18,6 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DRIVER = HERE / "cmfeln_run_user_split.py"
 BUILDER = HERE / "build_cmfeln_features.py"
+PD_METRIC = HERE / "mudi_pd_metric.py"
 OUT = HERE / "cmf-eln-official-s0s1s2.ipynb"            # SPLIT = drugbank_random
 OUT_MECDDI = HERE / "cmf-eln-official-mecddi.ipynb"     # cung notebook, SPLIT = mecddi_random
 OUT_MUDI = HERE / "cmf-eln-official-mudi.ipynb"         # cung notebook, SPLIT = mudi_random
@@ -204,6 +205,18 @@ cells.append({"cell_type": "code", "execution_count": None, "metadata": {}, "out
                          + BUILDER.read_text(encoding="utf-8")).splitlines(True)})
 
 md(r"""
+### Cách tính metric của `ddi_kg`
+
+File dưới là bản chép nguyên văn `src/ddi_kg/metric/mudi_metric.py` ở nhánh
+`exp/ablation-hypergraph`, để `--metric mudi_pd` chấm **giống hệt** lúc mình chấm model của mình
+trên MUDI: ghép hai chiều của cùng một cặp, và **bỏ lớp `No Interaction`** khỏi macro/micro.
+""")
+
+cells.append({"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [],
+              "source": ("%%writefile mudi_pd_metric.py\n"
+                         + PD_METRIC.read_text(encoding="utf-8")).splitlines(True)})
+
+md(r"""
 ## Config
 
 Giữa các run chỉ đổi khối trên cùng.
@@ -226,6 +239,7 @@ COLD_START = "split"          # split = setting cua minh | full | none = y nhu b
 COLD_START_CHANNELS = "dataset1"   # chi che kenh protein | "all" = che ca 4 kenh
 REBUILD_FEATURES = None       # None = tu dong (bat cho mecddi) | True | False
 EVENT_NUM = None              # None = tu suy tu du lieu (max nhan + 1): drugbank 86, mecddi 103
+METRIC    = "sklearn"         # sklearn = macro 4 lop | mudi_pd = cach ddi_kg cham MUDI
 DUMP_DIR  = ""                # "" = khong dump | duong dan = ghi pred_*.npz + ckpt_*.pt de mo loi
 LOAD_CKPT = ""                # "" = train binh thuong | duong dan ckpt = chi infer, khong train
 # ==================================================
@@ -318,6 +332,7 @@ for variant in VARIANTS:
            "--event_num", str(EVENT_NUM),
            "--cold_start", COLD_START,
            "--cold_start_channels", COLD_START_CHANNELS,
+           "--metric", METRIC,
            "--out", f"/kaggle/working/cmfeln_{tag}.json"]
     if REBUILD_FEATURES:
         cmd += ["--data_dir", FEATURE_DIR]
@@ -533,7 +548,8 @@ thì tức là đã chạy nhầm sang `mudi_random`.
 emit(OUT, "drugbank_random")
 emit(OUT_MECDDI, "mecddi_random", MECDDI_BANNER)
 emit(OUT_MUDI, "mudi_random", MUDI_BANNER, target="Pharmacodynamics")
-emit(OUT_MUDI_OFF, "mudi_official", MUDI_OFFICIAL_BANNER, target="Pharmacodynamics")
+emit(OUT_MUDI_OFF, "mudi_official", MUDI_OFFICIAL_BANNER, target="Pharmacodynamics",
+     swaps={"METRIC    = ": ('"sklearn"', '"mudi_pd"')})
 print(f"driver {len(DRIVER.read_text(encoding='utf-8'))} chars")
 
 
@@ -615,5 +631,6 @@ subprocess.run([sys.executable, "analyze_mudi_preds.py", "--dump_dir", DUMP_DIR]
 
 emit(OUT_MUDI_INFER, "mudi_official", MUDI_INFER_BANNER, target="Pharmacodynamics",
      swaps={"VARIANTS = ": ('["task1", "task2"]', '["task1"]'),
+            "METRIC    = ": ('"sklearn"', '"mudi_pd"'),
             "DUMP_DIR  = ": ('""', '"/kaggle/working/preds"')},
      extra_cells=MUDI_INFER_CELLS)

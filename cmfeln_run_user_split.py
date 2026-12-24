@@ -96,7 +96,14 @@ import torch  # noqa: E402
 import torch.nn as nn  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 from sklearn import metrics  # noqa: E402
-from torch.utils.data import DataLoader, TensorDataset  # noqa: E402
+from torch.utils.data import DataLoader, TensorDataset
+
+# chay bang 'python -I' thi thu muc cua script khong tu vao sys.path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:                       # cach tinh metric cua ddi_kg, chep nguyen van
+    import mudi_pd_metric
+except ImportError:        # chi can khi --metric mudi_pd
+    mudi_pd_metric = None  # noqa: E402
 
 SPLIT_NAMES = ["train", "val_s0", "val_s1", "val_s2", "test_s0", "test_s1", "test_s2"]
 SETTINGS = ["s0", "s1", "s2"]
@@ -147,6 +154,11 @@ def parse_args(argv=None):
                         "ckpt_<tag>_<setting>.pt at each setting's best val epoch")
     p.add_argument("--no_ckpt", action="store_true",
                    help="with --dump_dir: write the npz but not the 30 MB checkpoint")
+    p.add_argument("--metric", choices=["sklearn", "mudi_pd"], default="sklearn",
+                   help="sklearn = macro tren ca 4 lop, moi dong doc lap (mac dinh). "
+                        "mudi_pd = dung cach cua ddi_kg nhanh exp/ablation-hypergraph: cham "
+                        "theo cap hai chieu va BO lop 'No Interaction' khoi macro/micro. "
+                        "Chon epoch cung doi theo (option 1, giong track_metric cua ho)")
     p.add_argument("--load_ckpt", default="",
                    help="skip training: load this checkpoint and score the three test files. "
                         "One path, or three comma-separated (s0,s1,s2)")
@@ -432,15 +444,38 @@ SHEET_COLUMNS = {
 }
 
 
+MUDI_COLUMNS = {
+    # cach ddi_kg cham MUDI: p/r la micro cua 3 lop tuong tac, 'No Interaction' bi bo ra.
+    # config mudi.yaml cua ho bat ca ba option; option 1 la cai 'get_metric_value' dung de chon
+    # epoch, nhung ca ba deu duoc ghi lai, nen in het de khoi doan.
+    "MUDI option 1 (track_metric chon epoch bang cai nay), p / r / macro / micro":
+        ("mudi_p", "mudi_r", "mudi_macro", "mudi_micro"),
+    "MUDI option 2, p / r / macro / micro":
+        ("mudi_o2_p", "mudi_o2_r", "mudi_o2_macro", "mudi_o2_micro"),
+    "MUDI option 3, p / r / macro / micro":
+        ("mudi_o3_p", "mudi_o3_r", "mudi_o3_macro", "mudi_o3_micro"),
+}
+
+
+def sheet_blocks(m):
+    """Khoi nao dien duoc tu dict metric nay."""
+    return MUDI_COLUMNS if "mudi_macro" in m else SHEET_COLUMNS
+
+
 def sheet_line(m):
     """One split's numbers in both layouts, ready to copy into either block of the sheet."""
+    if "mudi_macro" in m:
+        return ("p=" + pct(m["mudi_p"]) + " r=" + pct(m["mudi_r"])
+                + " macro=" + pct(m["mudi_macro"]) + " micro=" + pct(m["mudi_micro"])
+                + "  |  sklearn 4 lop: macro=" + pct(m["macro_f1"])
+                + " acc=" + pct(m["accuracy"]))
     return ("p=" + pct(m["macro_precision"]) + " r=" + pct(m["macro_recall"])
             + " macro=" + pct(m["macro_f1"]) + " micro=" + pct(m["pr_f1"])
             + "  |  acc=" + pct(m["accuracy"]) + " kappa=" + pct(m["kappa"]))
 
 
 def dump_predictions(dump_dir, tag, setting, epoch, pairs_np, y, score, db_list,
-                     net=None):
+                     net=None, logit=None):
     """Everything an error analysis needs, and nothing it does not: who the pair was, what the
     label was, and the four probabilities the model gave it. float16 keeps the file small."""
     d = Path(dump_dir)
@@ -448,8 +483,10 @@ def dump_predictions(dump_dir, tag, setting, epoch, pairs_np, y, score, db_list,
     npz = d / f"pred_{tag}_{setting}.npz"
     np.savez_compressed(npz, drug1=pairs_np[:, 0].astype(np.int32),
                         drug2=pairs_np[:, 1].astype(np.int32),
-                        y=np.asarray(y, dtype=np.int16), prob=score.astype(np.float16),
-                        epoch=np.int32(epoch))
+                        y=np.asarray(y, dtype=np.int16), prob=score.astype(np.float32),
+                        epoch=np.int32(epoch),
+                        # option 3 cua ho softmax lai logit, nen giu ca logit goc
+                        **({} if logit is None else {"logit": logit.astype(np.float32)}))
     names = d / "drug_names.json"
     if not names.exists():        # the index the two drug columns point into
         names.write_text(json.dumps(db_list), encoding="utf-8")
@@ -458,14 +495,16 @@ def dump_predictions(dump_dir, tag, setting, epoch, pairs_np, y, score, db_list,
     print(f"    dumped {npz.name} ({len(y)} rows, epoch {epoch})")
 
 
-def evaluate_split(net, pairs_np, y, event_num, device, chunk):
+def evaluate_split(net, pairs_np, y, event_num, device, chunk, mudi=False):
     net.eval()
-    scores = []
+    scores, raw = [], []
     with torch.no_grad():
         for s in range(0, len(y), chunk):
             x = torch.LongTensor(pairs_np[s:s + chunk]).to(device)
             logits = net(x)[0]
             scores.append(F.softmax(logits, dim=1).cpu().numpy())
+            if mudi:            # option 3 cua ho softmax lai logit, nen phai giu logit goc
+                raw.append(logits.cpu().numpy())
     score = np.concatenate(scores) if scores else np.zeros((0, event_num))
     pred = score.argmax(1)
     out = {
@@ -481,6 +520,10 @@ def evaluate_split(net, pairs_np, y, event_num, device, chunk):
     # two macro numbers above, which is what every row of that sheet is: 2pr/(p+r).
     pr = out["macro_precision"] + out["macro_recall"]
     out["pr_f1"] = float(2 * out["macro_precision"] * out["macro_recall"] / pr) if pr else 0.0
+    if mudi:
+        # cham lai dung cach ddi_kg cham: theo cap hai chieu, bo lop 'No Interaction'
+        out.update(mudi_pd_metric.flat_scores_fast(
+            y, pred, np.concatenate(raw) if raw else np.zeros((0, event_num))))
     present = np.unique(y)
     if len(present) > 1:
         onehot = np.eye(event_num)[y][:, present]
@@ -492,7 +535,7 @@ def evaluate_split(net, pairs_np, y, event_num, device, chunk):
                     metrics.average_precision_score(onehot, p, average=average))
             except ValueError:
                 pass
-    return out, score
+    return out, score, (np.concatenate(raw) if raw else None)
 
 
 def main(argv=None):
@@ -539,6 +582,25 @@ def main(argv=None):
     if shared_val:
         print(f"  one val file for all three settings ({paths['val_s0'].name}): the epoch is "
               f"picked once on it, then every test file is scored at that epoch")
+
+    mudi = args.metric == "mudi_pd"
+    sel_key = "mudi_macro" if mudi else "macro_f1"
+    if mudi:
+        if mudi_pd_metric is None:
+            raise SystemExit("--metric mudi_pd can file mudi_pd_metric.py nam canh driver")
+        print("metric: cach cua ddi_kg (exp/ablation-hypergraph, mudi_metric.py) -- cham theo "
+              "cap hai chieu, bo lop 'No Interaction' khoi macro/micro; chon epoch bang "
+              "mudi_macro (option 1)")
+        for name in SPLIT_NAMES:
+            if name == "train":          # train khong di qua metric, va no le dong
+                continue
+            ok, why = mudi_pd_metric.is_paired_layout(pairs[name][:, 0], pairs[name][:, 1])
+            if not ok:
+                raise SystemExit(
+                    f"{paths[name].name} khong xep theo cap hai chieu ({why}). Cach cham cua ho "
+                    "cat doi file roi ghep dong i voi dong i+n/2; file khong dung thu tu do thi "
+                    "moi con so deu sai. Dung --metric sklearn, hoac sap lai file.")
+        print(f"  ca {len(SPLIT_NAMES) - 1} file eval deu xep [chieu thuan][chieu nghich]: OK")
 
     # ---- the authors' network, built exactly as their script builds it ------------------------
     # note the first two positional arguments are swapped at their call site and swapped back
@@ -617,15 +679,17 @@ def main(argv=None):
         for s, ckpt in zip(SETTINGS, ckpts):
             net.load_state_dict(torch.load(ckpt, map_location=device))
             graphs.install(visible[f"test_{s}"])
-            test, test_score = evaluate_split(net, pairs[f"test_{s}"], labels[f"test_{s}"],
-                                              args.event_num, device, args.eval_chunk)
+            test, test_score, test_logit = evaluate_split(
+                net, pairs[f"test_{s}"], labels[f"test_{s}"],
+                args.event_num, device, args.eval_chunk, mudi)
             results["test"][f"test_{s}"] = test
             results["best_epoch"][s] = f"loaded from {Path(ckpt).name}"
             print(f"  test_{s} " + " ".join(f"{k}={v:.4f}" for k, v in test.items()))
             print(f"  SHEET {s}  " + sheet_line(test))
             if args.dump_dir:
                 dump_predictions(args.dump_dir, tag, s, -1, pairs[f"test_{s}"],
-                                 labels[f"test_{s}"], test_score, db_list, None)
+                                 labels[f"test_{s}"], test_score, db_list, None,
+                                 test_logit)
 
     for epoch in range(0 if args.load_ckpt else args.epoches):
         t0 = time.perf_counter()
@@ -668,19 +732,21 @@ def main(argv=None):
                 val = val_shared          # same rows and same visible drugs: same numbers
             else:
                 graphs.install(visible[f"val_{s}"])
-                val, _ = evaluate_split(net, pairs[f"val_{s}"], labels[f"val_{s}"],
-                                        args.event_num, device, args.eval_chunk)
+                val, _, _ = evaluate_split(net, pairs[f"val_{s}"], labels[f"val_{s}"],
+                                           args.event_num, device, args.eval_chunk, mudi)
                 val_shared = val
             results["val"][f"val_{s}"].append(val)
             log.update({f"val_{s}/{k}": v for k, v in val.items()})
             print(f"    val_{s}  " + " ".join(f"{k}={v:.4f}" for k, v in val.items()))
             graphs.install(visible[f"test_{s}"])
-            test, test_score = evaluate_split(net, pairs[f"test_{s}"], labels[f"test_{s}"],
-                                              args.event_num, device, args.eval_chunk)
-            if val["macro_f1"] > best_val[s]:
+            test, test_score, test_logit = evaluate_split(
+                net, pairs[f"test_{s}"], labels[f"test_{s}"],
+                args.event_num, device, args.eval_chunk, mudi)
+            if val[sel_key] > best_val[s]:
                 improved_any = True
-                print(f"    [{s}] val improved {best_val[s]:.4f} -> {val['macro_f1']:.4f}")
-                best_val[s] = val["macro_f1"]
+                print(f"    [{s}] val improved {best_val[s]:.4f} -> {val[sel_key]:.4f}"
+                      f" ({sel_key})")
+                best_val[s] = val[sel_key]
                 results["test"][f"test_{s}"] = test
                 results["best_epoch"][s] = epoch
                 log.update({f"test_{s}/{k}": v for k, v in test.items()})
@@ -689,10 +755,10 @@ def main(argv=None):
                 if args.dump_dir:
                     dump_predictions(args.dump_dir, tag, s, epoch, pairs[f"test_{s}"],
                                      labels[f"test_{s}"], test_score, db_list,
-                                     None if args.no_ckpt else net)
+                                     None if args.no_ckpt else net, test_logit)
             # the authors' own protocol: keep the best test score itself
-            if test["macro_f1"] > best_test_own[s]:
-                best_test_own[s] = test["macro_f1"]
+            if test[sel_key] > best_test_own[s]:
+                best_test_own[s] = test[sel_key]
                 results["protocol_authors"][f"test_{s}"] = {**test, "epoch": epoch}
 
         if args.variant == "task1":
@@ -711,7 +777,8 @@ def main(argv=None):
     for s in SETTINGS:
         print(f"test_{s} (epoch {results['best_epoch'].get(s)}): {results['test'][f'test_{s}']}")
     print("\n=== dan thang vao sheet (val-selected) ===")
-    for block, keys in SHEET_COLUMNS.items():
+    any_test = next((m for m in results["test"].values() if m), {})
+    for block, keys in sheet_blocks(any_test).items():
         print(block + ":")
         for s in SETTINGS:
             m = results["test"].get(f"test_{s}")
