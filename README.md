@@ -9,7 +9,7 @@ file nào ở đây được repo đó import, và notebook cũng không clone n
 |---|---|
 | Bài | *A Cross-Modal-Fused End-to-end Learning Network for Cold-Start Drug-Drug Interaction Prediction*, KDD '26, [arXiv 2607.02928](https://arxiv.org/abs/2607.02928) |
 | Code gốc | https://github.com/lhx-cmd/CMF-ELN |
-| File ở đây | `cmfeln_run_user_split.py` (driver), `build_cmfeln_features.py` (dựng feature cho MecDDI/MUDI), `cmf-eln-official-{s0s1s2,mecddi,mudi,mudi-s0s1s2}.ipynb` (notebook Kaggle), `build_notebook.py` |
+| File ở đây | `cmfeln_run_user_split.py` (driver), `build_cmfeln_features.py` (dựng feature cho MecDDI/MUDI), `cmf-eln-official-{s0s1s2,mecddi,mudi,mudi-s0s1s2}.ipynb` + `cmf-eln-mudi-infer.ipynb` (notebook Kaggle), `analyze_mudi_preds.py` (mổ dự đoán), `build_notebook.py` |
 
 **Model không bị cài lại.** Driver import `modeltask1.py` / `modeltask2.py` của tác giả y nguyên,
 dùng 4 file feature `dataset1-4.txt` và chỉ số thuốc `DB1710.txt` của họ, giữ nguyên mọi siêu
@@ -83,6 +83,38 @@ Split gốc có dịch chuyển phân bố rất mạnh → model đoán thừa 
 Mọi dòng baseline MUDI trong sheet đều thế. `mudi_random` thì train và test cùng phân bố, bài dễ
 hơn hẳn: chạy trên đó ra precision ~94, lạc hẳn khỏi bảng.
 
+### MUDI: đọc macro-F1 trên ba file test phải kèm mức sàn
+
+Ba file test lệch nhãn rất khác nhau, nên cùng một con số macro-F1 ở S0 và ở S2 **không** cùng ý
+nghĩa. Mức sàn dưới đây là điểm của một bộ phân loại hằng số, tính thẳng từ chính file test:
+
+| | S0 | S1 | S2 |
+|---|---|---|---|
+| dòng | 130 298 | 174 886 | 38 220 |
+| cặp khác nhau | 65 149 | 87 443 | **19 110 = C(196,2)** |
+| *No Interaction* | 96,9% | 54,9% | 83,0% |
+| luôn đoán *No Interaction* | acc 96,85 · macro-F1 **24,60** | 54,93 · **17,73** | 83,00 · **22,68** |
+| random theo phân bố của chính file | 47,66 · 17,41 | 42,85 · 24,95 | 45,50 · 21,42 |
+| CMF-ELN `task1` (val-selected) | 96,35 · **72,13** | 69,58 · **54,45** | 74,88 · **38,69** |
+| so với mức sàn cao nhất | 2,93× | 2,18× | **1,71×** |
+
+Ba điều rút ra:
+
+- Ở **S2**, accuracy của model (74,88) **thấp hơn** mức luôn đoán *No Interaction* (83,00). Macro-F1
+  cao hơn sàn là do nó đổi độ chính xác lấy độ phủ lớp hiếm, không phải do đoán đúng hơn.
+- `test_S2` là **ma trận đầy** của 196 thuốc: 19 110 cặp = đúng C(196,2), mỗi cặp hai chiều. Cỡ mẫu
+  thực là 196 thuốc chứ không phải 38 220 dòng; sai một thuốc là mất ngay 390 dòng, nên phương sai
+  giữa các seed sẽ lớn. Một seed ở S2 là không đủ.
+- MUDI xếp mỗi cặp hai lần, (A,B) và (B,A). **18,9%** số cặp ở S2 (5,6% ở S0, 49,3% ở S1) mang
+  nhãn PD **khác nhau** giữa hai chiều, nên phần đó chỉ đúng được một nửa nếu model đối xứng.
+
+Năm dòng baseline MUDI trong sheet (SAGAN 7,47; HyGNN 12,30; DDI-GPT 14,24; SA-DDI 19,45;
+EmerGNN 20,37) nằm **dưới** mức sàn 22,68 của cột S2 — đáng kiểm lại trước khi trích dẫn.
+
+`cmf-eln-mudi-infer.ipynb` + `analyze_mudi_preds.py` in ra toàn bộ phần này từ chính dự đoán của
+model: P/R/F1 từng lớp, phần mỗi lớp gộp vào macro, ma trận nhầm lẫn, macro-F1 khi bỏ lớp
+*No Interaction*, và lỗi dồn về thuốc nào.
+
 ### MUDI: thêm tiền tố id và 119 thuốc không có feature
 
 MUDI có 1295 thuốc, id ghi dạng `Compound::DB04843`. Builder giữ nguyên tiền tố trong index và chỉ
@@ -116,8 +148,10 @@ Ba notebook, cùng một nội dung, chỉ khác dòng `SPLIT` (và `TARGET`) m�
 | `cmf-eln-official-mecddi.ipynb` | `mecddi_random` | `Interaction` |
 | `cmf-eln-official-mudi-s0s1s2.ipynb` | `mudi_official` (5 file của MUDIv2) | `Pharmacodynamics` |
 | `cmf-eln-official-mudi.ipynb` | `mudi_random` — **không so được**, xem dưới | `Pharmacodynamics` |
+| `cmf-eln-mudi-infer.ipynb` | `mudi_official`, chỉ `task1`, có `DUMP_DIR` | `Pharmacodynamics` |
 
-Hai bản sau kèm một ô ghi chú về chỗ bộ đó khác đi.
+Ba bản sau kèm một ô ghi chú về chỗ bộ đó khác đi. Bản `-infer` không để lấy số điền bảng mà để
+mổ xem số đến từ đâu: nó dump dự đoán rồi chạy `analyze_mudi_preds.py`.
 
 Thêm dataset `ngotunglam/sample-data`, bật Internet, GPU T4, Run All. Notebook tự chứa driver nên
 không cần `git_token`; `wandb_api_key` chỉ cần nếu để `WANDB = True`.
@@ -146,6 +180,22 @@ python cmfeln_run_user_split.py --repo ./CMF-ELN --split_dir E:/sample_data/mecd
 ```
 
 `--event_num` là bắt buộc khi có `--data_dir`: số lớp đến từ split, không suy được từ `--data_id`.
+
+### Mổ dự đoán
+
+```
+--dump_dir DIR   ở epoch được chọn theo val, ghi pred_<tag>_<setting>.npz (hai thuốc, nhãn thật,
+                 4 xác suất) và ckpt_<tag>_<setting>.pt (~30 MB mỗi setting)
+--no_ckpt        chỉ npz, bỏ checkpoint
+--load_ckpt P    bỏ qua train, nạp checkpoint rồi chấm ba file test. Một đường dẫn, hoặc ba cái
+                 ngăn bởi dấu phẩy theo thứ tự s0,s1,s2
+```
+
+```
+python analyze_mudi_preds.py --dump_dir preds
+```
+
+Không cần GPU, không cần model, không cần file split gốc — tất cả nằm trong npz.
 
 ### Sửa driver
 

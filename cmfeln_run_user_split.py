@@ -141,6 +141,15 @@ def parse_args(argv=None):
                    help="mirrors ddi_kg's test_includes_val: let test phases also see val drugs' "
                         "facts (their runs leave this off)")
     p.add_argument("--out", default="cmfeln_results.json")
+    # error analysis: the predictions themselves, and the weights that made them
+    p.add_argument("--dump_dir", default="",
+                   help="write pred_<tag>_<setting>.npz (pair, truth, 4 probabilities) and "
+                        "ckpt_<tag>_<setting>.pt at each setting's best val epoch")
+    p.add_argument("--no_ckpt", action="store_true",
+                   help="with --dump_dir: write the npz but not the 30 MB checkpoint")
+    p.add_argument("--load_ckpt", default="",
+                   help="skip training: load this checkpoint and score the three test files. "
+                        "One path, or three comma-separated (s0,s1,s2)")
     p.add_argument("--wandb_run", default="", help="run name; empty = do not log to wandb")
     p.add_argument("--wandb_project", default="DDI_NCKH_2025")
     p.add_argument("--wandb_entity",
@@ -430,6 +439,25 @@ def sheet_line(m):
             + "  |  acc=" + pct(m["accuracy"]) + " kappa=" + pct(m["kappa"]))
 
 
+def dump_predictions(dump_dir, tag, setting, epoch, pairs_np, y, score, db_list,
+                     net=None):
+    """Everything an error analysis needs, and nothing it does not: who the pair was, what the
+    label was, and the four probabilities the model gave it. float16 keeps the file small."""
+    d = Path(dump_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    npz = d / f"pred_{tag}_{setting}.npz"
+    np.savez_compressed(npz, drug1=pairs_np[:, 0].astype(np.int32),
+                        drug2=pairs_np[:, 1].astype(np.int32),
+                        y=np.asarray(y, dtype=np.int16), prob=score.astype(np.float16),
+                        epoch=np.int32(epoch))
+    names = d / "drug_names.json"
+    if not names.exists():        # the index the two drug columns point into
+        names.write_text(json.dumps(db_list), encoding="utf-8")
+    if net is not None:
+        torch.save(net.state_dict(), d / f"ckpt_{tag}_{setting}.pt")
+    print(f"    dumped {npz.name} ({len(y)} rows, epoch {epoch})")
+
+
 def evaluate_split(net, pairs_np, y, event_num, device, chunk):
     net.eval()
     scores = []
@@ -464,7 +492,7 @@ def evaluate_split(net, pairs_np, y, event_num, device, chunk):
                     metrics.average_precision_score(onehot, p, average=average))
             except ValueError:
                 pass
-    return out
+    return out, score
 
 
 def main(argv=None):
@@ -577,8 +605,29 @@ def main(argv=None):
                "protocol_authors": {f"test_{s}": None for s in SETTINGS},
                "best_epoch": {}}
     patience_counter = 0
+    tag = Path(args.out).stem        # names the npz and checkpoint files of this run
 
-    for epoch in range(args.epoches):
+    if args.load_ckpt:
+        # inference only: the weights are already trained, we only want their answers back
+        ckpts = [c.strip() for c in args.load_ckpt.split(",") if c.strip()]
+        if len(ckpts) == 1:
+            ckpts *= len(SETTINGS)
+        if len(ckpts) != len(SETTINGS):
+            raise SystemExit("--load_ckpt: one path, or three comma-separated (s0,s1,s2)")
+        for s, ckpt in zip(SETTINGS, ckpts):
+            net.load_state_dict(torch.load(ckpt, map_location=device))
+            graphs.install(visible[f"test_{s}"])
+            test, test_score = evaluate_split(net, pairs[f"test_{s}"], labels[f"test_{s}"],
+                                              args.event_num, device, args.eval_chunk)
+            results["test"][f"test_{s}"] = test
+            results["best_epoch"][s] = f"loaded from {Path(ckpt).name}"
+            print(f"  test_{s} " + " ".join(f"{k}={v:.4f}" for k, v in test.items()))
+            print(f"  SHEET {s}  " + sheet_line(test))
+            if args.dump_dir:
+                dump_predictions(args.dump_dir, tag, s, -1, pairs[f"test_{s}"],
+                                 labels[f"test_{s}"], test_score, db_list, None)
+
+    for epoch in range(0 if args.load_ckpt else args.epoches):
         t0 = time.perf_counter()
         net.train()
         total_loss, seen, correct = 0.0, 0, 0
@@ -619,15 +668,15 @@ def main(argv=None):
                 val = val_shared          # same rows and same visible drugs: same numbers
             else:
                 graphs.install(visible[f"val_{s}"])
-                val = evaluate_split(net, pairs[f"val_{s}"], labels[f"val_{s}"],
-                                     args.event_num, device, args.eval_chunk)
+                val, _ = evaluate_split(net, pairs[f"val_{s}"], labels[f"val_{s}"],
+                                        args.event_num, device, args.eval_chunk)
                 val_shared = val
             results["val"][f"val_{s}"].append(val)
             log.update({f"val_{s}/{k}": v for k, v in val.items()})
             print(f"    val_{s}  " + " ".join(f"{k}={v:.4f}" for k, v in val.items()))
             graphs.install(visible[f"test_{s}"])
-            test = evaluate_split(net, pairs[f"test_{s}"], labels[f"test_{s}"],
-                                  args.event_num, device, args.eval_chunk)
+            test, test_score = evaluate_split(net, pairs[f"test_{s}"], labels[f"test_{s}"],
+                                              args.event_num, device, args.eval_chunk)
             if val["macro_f1"] > best_val[s]:
                 improved_any = True
                 print(f"    [{s}] val improved {best_val[s]:.4f} -> {val['macro_f1']:.4f}")
@@ -637,6 +686,10 @@ def main(argv=None):
                 log.update({f"test_{s}/{k}": v for k, v in test.items()})
                 print(f"    test_{s} " + " ".join(f"{k}={v:.4f}" for k, v in test.items()))
                 print(f"    SHEET {s}  " + sheet_line(test))
+                if args.dump_dir:
+                    dump_predictions(args.dump_dir, tag, s, epoch, pairs[f"test_{s}"],
+                                     labels[f"test_{s}"], test_score, db_list,
+                                     None if args.no_ckpt else net)
             # the authors' own protocol: keep the best test score itself
             if test["macro_f1"] > best_test_own[s]:
                 best_test_own[s] = test["macro_f1"]

@@ -226,6 +226,8 @@ COLD_START = "split"          # split = setting cua minh | full | none = y nhu b
 COLD_START_CHANNELS = "dataset1"   # chi che kenh protein | "all" = che ca 4 kenh
 REBUILD_FEATURES = None       # None = tu dong (bat cho mecddi) | True | False
 EVENT_NUM = None              # None = tu suy tu du lieu (max nhan + 1): drugbank 86, mecddi 103
+DUMP_DIR  = ""                # "" = khong dump | duong dan = ghi pred_*.npz + ckpt_*.pt de mo loi
+LOAD_CKPT = ""                # "" = train binh thuong | duong dan ckpt = chi infer, khong train
 # ==================================================
 
 SPLIT_NAMES = ["train", "val_s0", "val_s1", "val_s2", "test_s0", "test_s1", "test_s2"]
@@ -319,6 +321,10 @@ for variant in VARIANTS:
            "--out", f"/kaggle/working/cmfeln_{tag}.json"]
     if REBUILD_FEATURES:
         cmd += ["--data_dir", FEATURE_DIR]
+    if DUMP_DIR:
+        cmd += ["--dump_dir", DUMP_DIR]
+    if LOAD_CKPT:
+        cmd += ["--load_ckpt", LOAD_CKPT]
     if WANDB:
         cmd += ["--wandb_run", f"CMFELN_official_{tag}"]
     subprocess.run(cmd, check=True)
@@ -416,15 +422,18 @@ MECDDI_BANNER = r"""
 """
 
 
-def emit(out, split, banner=None, target=None):
-    """The same cells, with the config's SPLIT (and TARGET) line pointed at another dataset."""
+def emit(out, split, banner=None, target=None, swaps=None, extra_cells=()):
+    """The same cells, with the config's SPLIT (and TARGET) line pointed at another dataset.
+    swaps adds more config lines to rewrite, extra_cells are appended at the end."""
     cs = [dict(c, source=list(c["source"])) for c in cells]
     if banner:
         cs.insert(1, {"cell_type": "markdown", "metadata": {},
                       "source": banner.strip("\n").splitlines(True)})
+    cs += [dict(c, source=list(c["source"])) for c in extra_cells]
     wanted = {"SPLIT   = ": ('"drugbank_random"', f'"{split}"')}
     if target:
         wanted["TARGET  = "] = ('"Interaction"', f'"{target}"')
+    wanted.update(swaps or {})
     swapped = collections.Counter()
     for c in cs:
         for i, line in enumerate(c["source"]):
@@ -526,3 +535,85 @@ emit(OUT_MECDDI, "mecddi_random", MECDDI_BANNER)
 emit(OUT_MUDI, "mudi_random", MUDI_BANNER, target="Pharmacodynamics")
 emit(OUT_MUDI_OFF, "mudi_official", MUDI_OFFICIAL_BANNER, target="Pharmacodynamics")
 print(f"driver {len(DRIVER.read_text(encoding='utf-8'))} chars")
+
+
+# ---------------------------------------------------------------------------------------------
+# Notebook thu nam: khong de lay so dien vao bang, ma de tra loi "so do tu dau ra"
+# ---------------------------------------------------------------------------------------------
+OUT_MUDI_INFER = HERE / "cmf-eln-mudi-infer.ipynb"
+ANALYZER = HERE / "analyze_mudi_preds.py"
+
+_md = lambda s: {"cell_type": "markdown", "metadata": {},
+                 "source": s.strip("\n").splitlines(True)}
+_code = lambda s: {"cell_type": "code", "execution_count": None, "metadata": {},
+                   "outputs": [], "source": s.strip("\n").splitlines(True)}
+
+MUDI_INFER_BANNER = r"""
+# CMF-ELN trên MUDI — mổ kết quả, không phải lấy số
+
+Notebook này chạy **đúng** setup của `cmf-eln-official-mudi-s0s1s2.ipynb` (5 file gốc
+`MUDIv2_train/val` + `test_S0/S1/S2`, cold start `split`, chỉ che kênh protein), nhưng thêm
+`DUMP_DIR`: ở epoch được chọn theo val, nó ghi ra
+
+* `pred_<tag>_<setting>.npz` — từng dòng test: hai thuốc, nhãn thật, 4 xác suất mô hình trả về
+* `ckpt_<tag>_<setting>.pt` — trọng số ở đúng epoch đó
+
+rồi chạy `analyze_mudi_preds.py` trên các file ấy.
+
+**Câu hỏi nó trả lời:** macro-F1 của S2 (38,69) là mô hình thật sự khái quát sang thuốc mới,
+hay chỉ là ăn theo phân phối nhãn.
+
+Mấy con số đã biết trước khi chạy, tính thẳng từ `test_S2.csv`:
+
+| | S0 | S1 | S2 |
+|---|---|---|---|
+| dòng | 130.298 | 174.886 | 38.220 |
+| cặp khác nhau | 65.149 | 87.443 | **19.110 = C(196,2), đủ mọi cặp của 196 thuốc** |
+| *No Interaction* | 96,9 % | 54,9 % | 83,0 % |
+| luôn đoán *No Interaction* | acc 96,85 · macro-F1 **24,60** | 54,93 · **17,73** | 83,00 · **22,68** |
+| CMF-ELN task1 | 96,35 · **72,13** | 69,58 · **54,45** | 74,88 · **38,69** |
+| so với mức sẵn có | 2,93× | 2,18× (so prior-random 24,95 thì 2,18×) | **1,71×** |
+
+Tức là ở S2 accuracy của model (74,88) còn **thấp hơn** mức đoán bừa một lớp (83,00). Notebook
+này đi tìm xem 38,69 ấy do lớp nào gánh.
+
+**Hai cách chạy**
+
+1. `LOAD_CKPT = ""` → train lại task1 (~2,5 h T4), dump rồi phân tích.
+2. Đã có ckpt từ lần trước (attach thư mục output cũ làm dataset) → điền đường dẫn vào
+   `LOAD_CKPT`, nó bỏ qua train, chỉ infer, khoảng 10 phút.
+"""
+
+MUDI_INFER_CELLS = [
+    _md(r"""
+## Mổ dự đoán
+
+Script dưới đây chỉ đọc `pred_*.npz`, không cần GPU, không cần model, không cần file split gốc.
+"""),
+    {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [],
+     "source": ("%%writefile analyze_mudi_preds.py\n"
+                + ANALYZER.read_text(encoding="utf-8")).splitlines(True)},
+    _code(r'''
+import subprocess, sys
+subprocess.run([sys.executable, "analyze_mudi_preds.py", "--dump_dir", DUMP_DIR], check=True)
+'''),
+    _md(r"""
+## Đọc bảng trên thế nào
+
+* **"mức sẵn có"** — điểm của một mô hình không học gì. Nếu macro-F1 của CMF-ELN không hơn hẳn
+  dòng này thì con số trong bảng so sánh không nói lên điều gì về thuốc mới.
+* **"gộp vào macro"** — mỗi lớp đóng góp `F1/4` vào macro-F1. Nếu phần lớn 38,69 đến từ
+  *No Interaction* (lớp chiếm 83 %) thì đó là phân phối nhãn, không phải khả năng dự đoán tương tác.
+* **"bỏ lớp No Interaction ra"** — macro-F1 của 3 lớp tương tác thật. Đây mới là con số nên trích
+  khi viết phần phân tích.
+* **"hai chiều của cùng một cặp"** — MUDI xếp mỗi cặp hai lần, (A,B) và (B,A). 18,9 % số cặp ở S2
+  có nhãn khác nhau giữa hai chiều, nên một mô hình đối xứng chắc chắn sai một nửa phần đó.
+* **"lỗi dồn về thuốc nào"** — S2 là ma trận đầy của 196 thuốc, mỗi thuốc nằm trong 195 cặp
+  (390 dòng). Đoán sai một thuốc là mất ngay 390 dòng, nên phương sai giữa các seed sẽ lớn.
+"""),
+]
+
+emit(OUT_MUDI_INFER, "mudi_official", MUDI_INFER_BANNER, target="Pharmacodynamics",
+     swaps={"VARIANTS = ": ('["task1", "task2"]', '["task1"]'),
+            "DUMP_DIR  = ": ('""', '"/kaggle/working/preds"')},
+     extra_cells=MUDI_INFER_CELLS)
