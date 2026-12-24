@@ -116,7 +116,9 @@ kiểm trước khi chấm và dừng hẳn nếu sai thứ tự.
   vẫn có thể cộng thêm TP cho chính cặp đó — một mẫu vừa tính TP vừa tính FN.
 
 Ba option cho số lệch nhau đáng kể (trên một lần chạy thử 2 epoch: option 1 macro 22,4 / option 2
-22,4 / option 3 34,3), nên driver in cả ba; **phải biết sheet lấy option nào** rồi mới chép.
+22,4 / option 3 34,3). Mặc định driver **chỉ chấm option 1** (`--mudi_options 1`, notebook để
+`MUDI_OPT = "1"`) vì đó là option `get_metric_value` dùng để chọn epoch. Muốn xem cả ba thì đưa
+`--mudi_options 1,2,3`; option 1 luôn phải có vì epoch chọn theo nó.
 
 ### MUDI: đọc macro-F1 trên ba file test phải kèm mức sàn
 

@@ -116,7 +116,7 @@ def per_drug(d1, d2, y, pred, drug_names, top=8):
               f"= {n * err / max(tot, 1) * 100:>4.1f}% tong so loi")
 
 
-def mudi_report(d1, d2, y, pred, z):
+def mudi_report(d1, d2, y, pred, z, options=(1,)):
     """Con so ma bang so sanh dung: cham theo cap hai chieu, bo lop 'No Interaction'."""
     ok, why = mudi_pd_metric.is_paired_layout(d1, d2)
     if not ok:
@@ -124,13 +124,13 @@ def mudi_report(d1, d2, y, pred, z):
         print("    (cach cua ho cat doi file roi ghep dong i voi dong i+n/2)")
         return
     out = z["logit"] if "logit" in z.files else z["prob"].astype("float32")
-    if "logit" not in z.files:
+    if "logit" not in z.files and 3 in options:
         print("    luu y: npz khong co logit, option 3 dung xac suat nen co the lech chut;"
               " option 1 va 2 khong dung outputs nen van dung tuyet doi")
-    res = mudi_pd_metric.pd_scores_fast(y, pred, out, options=(1, 2, 3))
+    res = mudi_pd_metric.pd_scores_fast(y, pred, out, options=options)
     print(f"    {'':<10}{'p (micro)':>11}{'r (micro)':>11}{'macro':>9}{'micro':>9}"
           f"{'F1 No Interaction':>20}")
-    for opt in (1, 2, 3):
+    for opt in options:
         r = res[opt]
         star = "  <- cot trong sheet" if opt == 1 else ""
         print(f"    option {opt}{'':<3}{r['micro_precision'] * 100:>11.2f}"
@@ -145,7 +145,7 @@ def mudi_report(d1, d2, y, pred, z):
               f"  F1 {c['f1'] * 100:>6.2f}")
 
 
-def analyse(path, drug_names):
+def analyse(path, drug_names, options=(1,)):
     z = np.load(path)
     d1, d2, y, prob = z["drug1"], z["drug2"], z["y"].astype(np.int64), z["prob"].astype(np.float32)
     # argmax tren logit khi co: driver cham tren float32, con prob trong npz co the da lam tron
@@ -192,7 +192,7 @@ def analyse(path, drug_names):
 
     if mudi_pd_metric is not None and len(labels) == 4:
         print("\n  -- cham lai dung cach ddi_kg cham (mudi_metric.py) --")
-        mudi_report(d1, d2, y, pred, z)
+        mudi_report(d1, d2, y, pred, z, options)
 
     print("\n  -- hai chieu cua cung mot cap --")
     direction_check(d1, d2, y, pred)
@@ -207,6 +207,9 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dump_dir", required=True)
     ap.add_argument("--tag", default="", help="chi doc cac file co tag nay")
+    ap.add_argument("--options", default="1",
+                    help="option nao cua mudi_metric.py duoc cham (mac dinh 1, la option "
+                         "ddi_kg dung de chon epoch); dua '1,2,3' de xem ca ba")
     a = ap.parse_args(argv)
     d = Path(a.dump_dir)
     names_file = d / "drug_names.json"
@@ -214,8 +217,9 @@ def main(argv=None):
     files = sorted(d.glob(f"pred_{a.tag}*.npz" if a.tag else "pred_*.npz"))
     if not files:
         raise SystemExit(f"khong co file pred_*.npz nao trong {d}")
+    options = tuple(int(o) for o in a.options.split(",") if o.strip())
     for f in files:
-        analyse(f, drug_names)
+        analyse(f, drug_names, options)
 
 
 if __name__ == "__main__":

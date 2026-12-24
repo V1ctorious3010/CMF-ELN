@@ -159,6 +159,10 @@ def parse_args(argv=None):
                         "mudi_pd = dung cach cua ddi_kg nhanh exp/ablation-hypergraph: cham "
                         "theo cap hai chieu va BO lop 'No Interaction' khoi macro/micro. "
                         "Chon epoch cung doi theo (option 1, giong track_metric cua ho)")
+    p.add_argument("--mudi_options", default="1",
+                   help="voi --metric mudi_pd: option nao cua ho duoc cham, ngan boi dau phay. "
+                        "Mac dinh 1 -- do la option 'get_metric_value' dung de chon epoch. "
+                        "Dua '1,2,3' neu muon xem ca ba")
     p.add_argument("--load_ckpt", default="",
                    help="skip training: load this checkpoint and score the three test files. "
                         "One path, or three comma-separated (s0,s1,s2)")
@@ -459,7 +463,9 @@ MUDI_COLUMNS = {
 
 def sheet_blocks(m):
     """Khoi nao dien duoc tu dict metric nay."""
-    return MUDI_COLUMNS if "mudi_macro" in m else SHEET_COLUMNS
+    if not any(k.startswith("mudi_") for k in m):
+        return SHEET_COLUMNS
+    return {name: keys for name, keys in MUDI_COLUMNS.items() if keys[0] in m}
 
 
 def sheet_line(m):
@@ -495,7 +501,8 @@ def dump_predictions(dump_dir, tag, setting, epoch, pairs_np, y, score, db_list,
     print(f"    dumped {npz.name} ({len(y)} rows, epoch {epoch})")
 
 
-def evaluate_split(net, pairs_np, y, event_num, device, chunk, mudi=False):
+def evaluate_split(net, pairs_np, y, event_num, device, chunk, mudi=False,
+                   mudi_options=(1,)):
     net.eval()
     scores, raw = [], []
     with torch.no_grad():
@@ -523,7 +530,8 @@ def evaluate_split(net, pairs_np, y, event_num, device, chunk, mudi=False):
     if mudi:
         # cham lai dung cach ddi_kg cham: theo cap hai chieu, bo lop 'No Interaction'
         out.update(mudi_pd_metric.flat_scores_fast(
-            y, pred, np.concatenate(raw) if raw else np.zeros((0, event_num))))
+            y, pred, np.concatenate(raw) if raw else np.zeros((0, event_num)),
+            options=mudi_options))
     present = np.unique(y)
     if len(present) > 1:
         onehot = np.eye(event_num)[y][:, present]
@@ -585,6 +593,9 @@ def main(argv=None):
 
     mudi = args.metric == "mudi_pd"
     sel_key = "mudi_macro" if mudi else "macro_f1"
+    mudi_options = tuple(int(o) for o in args.mudi_options.split(",") if o.strip())
+    if mudi and 1 not in mudi_options:
+        raise SystemExit("--mudi_options phai co option 1: epoch duoc chon bang macro cua no")
     if mudi:
         if mudi_pd_metric is None:
             raise SystemExit("--metric mudi_pd can file mudi_pd_metric.py nam canh driver")
@@ -681,7 +692,7 @@ def main(argv=None):
             graphs.install(visible[f"test_{s}"])
             test, test_score, test_logit = evaluate_split(
                 net, pairs[f"test_{s}"], labels[f"test_{s}"],
-                args.event_num, device, args.eval_chunk, mudi)
+                args.event_num, device, args.eval_chunk, mudi, mudi_options)
             results["test"][f"test_{s}"] = test
             results["best_epoch"][s] = f"loaded from {Path(ckpt).name}"
             print(f"  test_{s} " + " ".join(f"{k}={v:.4f}" for k, v in test.items()))
@@ -733,7 +744,8 @@ def main(argv=None):
             else:
                 graphs.install(visible[f"val_{s}"])
                 val, _, _ = evaluate_split(net, pairs[f"val_{s}"], labels[f"val_{s}"],
-                                           args.event_num, device, args.eval_chunk, mudi)
+                                           args.event_num, device, args.eval_chunk,
+                                           mudi, mudi_options)
                 val_shared = val
             results["val"][f"val_{s}"].append(val)
             log.update({f"val_{s}/{k}": v for k, v in val.items()})
@@ -741,7 +753,7 @@ def main(argv=None):
             graphs.install(visible[f"test_{s}"])
             test, test_score, test_logit = evaluate_split(
                 net, pairs[f"test_{s}"], labels[f"test_{s}"],
-                args.event_num, device, args.eval_chunk, mudi)
+                args.event_num, device, args.eval_chunk, mudi, mudi_options)
             if val[sel_key] > best_val[s]:
                 improved_any = True
                 print(f"    [{s}] val improved {best_val[s]:.4f} -> {val[sel_key]:.4f}"

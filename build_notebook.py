@@ -240,6 +240,7 @@ COLD_START_CHANNELS = "dataset1"   # chi che kenh protein | "all" = che ca 4 ken
 REBUILD_FEATURES = None       # None = tu dong (bat cho mecddi) | True | False
 EVENT_NUM = None              # None = tu suy tu du lieu (max nhan + 1): drugbank 86, mecddi 103
 METRIC    = "sklearn"         # sklearn = macro 4 lop | mudi_pd = cach ddi_kg cham MUDI
+MUDI_OPT  = "1"               # option cua mudi_metric.py; 1 la cai ho dung de chon epoch
 DUMP_DIR  = ""                # "" = khong dump | duong dan = ghi pred_*.npz + ckpt_*.pt de mo loi
 LOAD_CKPT = ""                # "" = train binh thuong | duong dan ckpt = chi infer, khong train
 # ==================================================
@@ -333,6 +334,7 @@ for variant in VARIANTS:
            "--cold_start", COLD_START,
            "--cold_start_channels", COLD_START_CHANNELS,
            "--metric", METRIC,
+           "--mudi_options", MUDI_OPT,
            "--out", f"/kaggle/working/cmfeln_{tag}.json"]
     if REBUILD_FEATURES:
         cmd += ["--data_dir", FEATURE_DIR]
@@ -611,7 +613,8 @@ Script dưới đây chỉ đọc `pred_*.npz`, không cần GPU, không cần m
                 + ANALYZER.read_text(encoding="utf-8")).splitlines(True)},
     _code(r'''
 import subprocess, sys
-subprocess.run([sys.executable, "analyze_mudi_preds.py", "--dump_dir", DUMP_DIR], check=True)
+subprocess.run([sys.executable, "analyze_mudi_preds.py", "--dump_dir", DUMP_DIR,
+                "--options", MUDI_OPT], check=True)
 '''),
     _md(r"""
 ## Đọc bảng trên thế nào
